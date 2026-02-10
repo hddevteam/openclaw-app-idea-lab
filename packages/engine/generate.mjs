@@ -65,10 +65,13 @@ async function exists(p) {
 
 function run(cmd, args, { cwd, logFile, env = {} } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { 
-      cwd, 
+    const child = spawn(cmd, args, {
+      cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ...env }
+      // Important: run without inheriting the monorepo root, otherwise npm may
+      // treat this as a workspace command and run in @openclaw/engine instead of
+      // the generated project directory.
+      env: { ...process.env, ...env, INIT_CWD: cwd }
     });
     const append = (buf) => { if (logFile) fs.appendFile(logFile, buf).catch(()=>{}); };
     let out = '';
@@ -161,6 +164,7 @@ async function main() {
     `- Tech stack: ${chosenUI} + ${chosenStyling}.`,
     `- CRITICAL THEME: Use the palette defined in 'theme.json'. Map these to CSS variables in your index.css:`,
     ...Object.entries(theme.palette.colors).map(([k, v]) => `  ${k}: ${v};`),
+    `- CRITICAL AUTO-DEMO: On first load, the app MUST automatically start a high-impact "Auto-Demo" or "Hero Walkthrough" (using framer-motion for smooth transitions). This should showcase the core workflow autonomously to give the user an immediate "Wow" effect.`,
     `- CRITICAL STYLE: You MUST provide 'tailwind.config.js' and 'postcss.config.js'. Use refined, modern UI styling (Subtle shadows, purposeful spacing, and clean typography). Avoid overused generic "AI-style" neon gradients or heavy glassmorphism unless it strictly fits the persona. All primary UI elements (buttons, highlights, focus rings) must use the generated theme variables.`,
     `- CRITICAL INTERACTION: Follow "Drag & Drop Safety" in DAILY_SPEC.md. Use 'framer-motion' for physics and animations.`,
     `- Language: Use ${LANG} for ALL UI and content.`,
