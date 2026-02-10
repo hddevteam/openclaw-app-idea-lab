@@ -29,6 +29,7 @@ const BACKLOG = path.join(DATA, 'idea_backlog.json');
 const TRENDS_REPORT = path.join(DATA, 'trends_report.md');
 const SOURCES_DATA = path.join(DATA, 'idea_sources.json');
 const RAG_INDEX = path.join(DATA, 'rag_projects_index.json');
+const JOBS_TAXONOMY = path.join(DATA, 'jobs_taxonomy.json');
 
 const LANG = process.env.DAILY_APP_LAB_LANG || 'zh-CN';
 
@@ -55,22 +56,31 @@ async function v2PlanPhase(providers, ctx) {
     existingKeywords = ideas.flatMap(i => i.keywords || []);
   } catch { /* ignore */ }
 
+  let taxonomyContext = '';
+  try {
+    const tax = await store.readJson(JOBS_TAXONOMY, { domains: [] });
+    taxonomyContext = tax.domains.map(d => `- ${d.name} (${d.nameEn}): ${d.jobs.map(j => j.title).join(', ')}`).join('\n');
+  } catch { /* ignore */ }
+
   const prompt = `
   ${previousTrends}
+
+  Current Live Job Taxonomy:
+  ${taxonomyContext}
 
   Current backlog keyword distribution: [${[...new Set(existingKeywords)].slice(0, 30).join(', ')}]
 
   Task: Create A DIVERSITY PLAN and search queries for discovering fresh micro-app ideas.
 
   STEP 1 – Diversity Assessment:
-  - Identify which domains from [food-bev, construction, agriculture, beauty, logistics, retail, parenting, education, fitness, music, content-creation, finance, health, crafts, pet-care, real-estate, game, productivity, design, dev-tools, social] are UNDERREPRESENTED in the current backlog.
+  - Identify which domains from the "Current Live Job Taxonomy" are UNDERREPRESENTED in the current backlog.
   - Identify which interaction primitives from [drag-drop, swipe, pinch-zoom, long-press, slider, toggle, canvas-draw, timeline, card-stack, sort-filter, scroll-reveal, gesture-ring, shake, voice-input, camera-feed, tap-counter] are MISSING.
-  - CRITICAL: Prioritize domains that serve NON-tech workers (餐饮/工地/美容/物流/农业/小商户/家长/学生/健身教练).
+  - CRITICAL: Prioritize domains from the taxonomy that serve traditional frontline workers (餐饮, 建筑, 物业, 配送, 蓝领, 制造业).
 
   STEP 2 – Generate 8 search queries:
-  - 4 queries in English (global: Product Hunt, Indie Hackers, HN)
-  - 4 queries in ${LANG} (local pain points)
-  - Each query must target an UNDERREPRESENTED domain
+  - 4 queries in English (global: Product Hunt, Indie Hackers, HN, subreddits for specific jobs)
+  - 4 queries in ${LANG} (local pain points in those jobs)
+  - Each query must target an UNDERREPRESENTED domain from our taxonomy
   - Ensure queries do NOT repeat themes from "RECENT TRENDS ANALYZED YESTERDAY"
 
   STEP 3 – Output a diversity plan.
