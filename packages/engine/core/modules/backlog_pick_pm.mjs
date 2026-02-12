@@ -19,7 +19,7 @@ function pickCandidate(items) {
   // Prefer new/ready ideas; tolerate renamed schemas.
   const eligible = items.filter(it => {
     const st = (it.status || it.state || 'new').toLowerCase();
-    return !['implemented','blocked','done','archived'].includes(st);
+    return !['implemented','blocked','done','archived','filtered'].includes(st);
   });
 
   // Prioritize "implement-now" status

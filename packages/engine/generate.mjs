@@ -164,7 +164,9 @@ async function main() {
     `- Tech stack: ${chosenUI} + ${chosenStyling}.`,
     `- CRITICAL THEME: Use the palette defined in 'theme.json'. Map these to CSS variables in your index.css:`,
     ...Object.entries(theme.palette.colors).map(([k, v]) => `  ${k}: ${v};`),
-    `- CRITICAL AUTO-DEMO: On first load, the app MUST automatically start a high-impact "Auto-Demo" or "Hero Walkthrough" (using framer-motion for smooth transitions). This should showcase the core workflow autonomously to give the user an immediate "Wow" effect.`,
+    `- CRITICAL AUTO-DEMO: On first load, the app MUST automatically start a high-impact "Auto-Demo" or "Hero Walkthrough" (using framer-motion for smooth transitions). This should showcase the core workflow autonomously to give the user an immediate "Wow" effect. 
+    - REPLAY BUTTON: You MUST include a distinct "Replay Demo" or "Watch Showcase" button in the UI to allow triggering this sequence manually.
+    - VISUAL STYLE: Use local pulsating highlights and element scaling/glow effects to guide the user's eye. Do NOT use full-screen dimming masks or overlays that block the UI; the interface must remain crystal clear and visible throughout the demo.`,
     `- CRITICAL STYLE: You MUST provide 'tailwind.config.js' and 'postcss.config.js'. Use refined, modern UI styling (Subtle shadows, purposeful spacing, and clean typography). Avoid overused generic "AI-style" neon gradients or heavy glassmorphism unless it strictly fits the persona. All primary UI elements (buttons, highlights, focus rings) must use the generated theme variables.`,
     `- CRITICAL INTERACTION: Follow "Drag & Drop Safety" in DAILY_SPEC.md. Use 'framer-motion' for physics and animations.`,
     `- Language: Use ${LANG} for ALL UI and content.`,

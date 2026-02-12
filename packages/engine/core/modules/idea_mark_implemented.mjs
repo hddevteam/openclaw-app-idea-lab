@@ -20,8 +20,19 @@ export async function markImplemented({ ideaId, title, relPath }) {
         it.status = 'implemented';
         it.implementedAt = Date.now();
         it.link = relPath;
-        await writeJsonAtomic(BACKLOG, j);
+      } else {
+        // Idea not found in backlog — create a new entry to keep tracking complete
+        items.push({
+          id: ideaId || `auto_${Date.now()}`,
+          title: title || 'Untitled',
+          status: 'implemented',
+          implementedAt: Date.now(),
+          link: relPath,
+          autoTracked: true,
+        });
       }
+      j.updatedAt = new Date().toISOString();
+      await writeJsonAtomic(BACKLOG, j);
     }
   });
   // clear queue

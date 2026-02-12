@@ -73,6 +73,7 @@ Goal:
 - Generate ${generateCount} NEW micro-app/web tool ideas (we will select top ${want} later).
 - FOCUS: "Simple, Fast, Tactile".
 - CONSTRAINT: Each idea must be buildable in 60 mins (React+Tailwind).
+- CONSTRAINT: MUST support an "Auto-Demo" mode where the app showcases its core function autonomously on first load (without using full-screen masks or dimming overlays). Include a "Replay" button to re-trigger this.
 - CONSTRAINT: Works offline — use local mock data or browser APIs (localStorage, Canvas, Web Audio, WebRTC, etc.).
 
 CRITICAL — ANTI-REPETITION RULES (your output will be REJECTED if violated):

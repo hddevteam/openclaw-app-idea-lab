@@ -7,6 +7,7 @@ Every day generate a **different**, **interactive**, **elegant** app project (Vi
 - **Network** (request/latency visualization, WebSocket demo, packet-flow simulation, offline-first/cache)
 - **AI** (on-device tiny model imitation, prompt playground, agent loop simulation, LLM UI patterns)
 - **Game** (mechanics-driven visualizations, procedural generation, game loop simulation)
+- **Fun/Visuals** (Satisfying UI/UX, particle systems, interactive arts, "Digital Toys" with high-impact visuals)
 
 ## Core Requirements
 
@@ -14,6 +15,15 @@ Every day generate a **different**, **interactive**, **elegant** app project (Vi
 - **Instant Utility / Demo Data**:
   - App MUST start with **Built-in Demo Data** loaded by default (or a prominent "Load Sample" button).
   - User must see a result/visualization immediately without manual data entry.
+- **Automatic Functional Demonstration (Auto-Demo)**:
+  - App MUST trigger an **automated walkthrough** or **"Ghost Interaction"** sequence upon the first visit.
+  - This sequence should highlight 3-4 key features by simulating clicks, typing, or state transitions with visual focus (e.g., a "ghost cursor", pulsating highlights, or cinematic camera moves).
+  - **Replay Capability**: App MUST include a "Replay Demo" or "Showcase" button (usually in the header or info panel) to allow users to re-trigger the demonstration at any time.
+  - **Non-Obstructive Experience**: DO NOT use full-screen dimming masks or semi-transparent overlays that hide the actual UI. The application interface should remain fully visible and "alive" during the demo.
+  - **Preferred Animation Style**: Favor local **pulsating highlights**, **element scaling**, or **glow effects** (using Framer Motion). These are more robust for AI generation and provide high-impact visual feedback without breaking the layout.
+  - **"Wow" Factor**: Use high-quality animations (Framer Motion) and micro-interactions during the demo to make it feel alive and "炫" (eye-catching) immediately.
+  - The goal is to provide immediate understanding of the app's capability without user effort.
+  - Provide a "Skip" or "Close" button to allow power users to take over immediately.
 - **Simulation Mode**:
   - Since no external APIs are used, you MUST implement a `SimulationEngine` that generates realistic responses/latency.
   - Never show empty states or "Connect API" errors by default.
@@ -89,8 +99,8 @@ Each daily project must clearly state at least one real-world application scenar
 
 #### Documentation Requirements
 - **HUD Scenario**: One concise sentence visible in the app's header or info panel
-  - Format: "[User persona] uses this to [action/decision] and gets [output]"
-  - Example: "Developers use this to visualize API latency patterns and identify bottlenecks"
+  - Format: "[User persona] uses this to [action/decision/fun moment] and gets [output/satisfaction]"
+  - Example: "The Bored User uses this to watch satisfying fluid patterns and gets stress relief"
 - **README.md**: Include a "Use Case" section with:
   - Problem statement (2-3 sentences)
   - How this tool solves it

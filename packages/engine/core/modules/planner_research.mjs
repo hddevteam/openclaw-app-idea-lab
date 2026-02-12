@@ -16,7 +16,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isTooSimilar } from './rag_dedupe.mjs';
 import { callWithRetry, extractJson, extractJsonArray } from '../../../shared/extract_json.mjs';
-import { normalizeIdea, normalizeIdeaList, normalizeDiversityPlan } from '../../../shared/json_contract.mjs';
+import {
+  normalizeIdea,
+  normalizeIdeaList,
+  normalizeDiversityPlan,
+  normalizeScoreCard,
+  computeTotalScore,
+} from '../../../shared/json_contract.mjs';
 import { createEventLogger, generateRunId } from '../../../shared/event_logger.mjs';
 import { createProviders } from './research_providers.mjs';
 import { runResearchPipeline } from './research_pipeline.mjs';
@@ -32,6 +38,143 @@ const RAG_INDEX = path.join(DATA, 'rag_projects_index.json');
 const JOBS_TAXONOMY = path.join(DATA, 'jobs_taxonomy.json');
 
 const LANG = process.env.DAILY_APP_LAB_LANG || 'zh-CN';
+const FUN_TARGET_COUNT = Math.max(5, Number(process.env.DAILY_APP_LAB_FUN_TARGET_COUNT || 5));
+const VIRAL_THRESHOLD = Number(process.env.DAILY_APP_LAB_VIRAL_THRESHOLD || 7.5);
+
+const normalizeInteractionLabel = (s = '') => String(s).split(/[：:]/)[0].trim().toLowerCase();
+
+function classifyIdeaType(idea) {
+  const text = `${idea?.title || ''} ${idea?.hudScenario || ''} ${(idea?.keywords || []).join(' ')}`.toLowerCase();
+  const gameHints = ['game', '游戏', 'score', 'boss', 'puzzle', 'arcade', '闯关'];
+  const fxHints = ['vfx', 'shader', '粒子', '特效', 'visual', 'canvas', 'webgl', 'svg', 'glow'];
+
+  if (gameHints.some(k => text.includes(k))) return 'game';
+  if (fxHints.some(k => text.includes(k))) return 'effect';
+  return 'wildcard';
+}
+
+function buildStructureFingerprint(idea) {
+  const interactions = (idea?.coreInteractions || []).map(normalizeInteractionLabel).filter(Boolean).slice(0, 3).sort();
+  const type = classifyIdeaType(idea);
+  return `${type}|${interactions.join('+')}`;
+}
+
+function pickMotif(idea) {
+  const text = `${idea?.title || ''} ${idea?.hudScenario || ''}`.toLowerCase();
+  if (/粒子|particle|shader|glow|霓虹/.test(text)) return 'neon-particle';
+  if (/audio|sound|asmr|节拍|音乐/.test(text)) return 'audio-rhythm';
+  if (/physics|重力|bounce|弹|碰撞/.test(text)) return 'physics-toy';
+  if (/meme|整蛊|梗/.test(text)) return 'social-prank';
+  if (/draw|画|paint|brush/.test(text)) return 'creative-draw';
+  return 'generic-fun';
+}
+
+function hasExternalDependencyRisk(idea) {
+  const text = `${idea?.title || ''} ${idea?.hudScenario || ''} ${idea?.mockDataStrategy || ''}`.toLowerCase();
+  return /backend|server|oauth|login|支付|数据库|remote api|external api/.test(text);
+}
+
+function passFeasibilityGate(idea) {
+  const minutes = Number(idea?.complexityBudget?.minutes || 60);
+  const interactions = Array.isArray(idea?.coreInteractions) ? idea.coreInteractions.length : 0;
+  if (minutes > 60) return { ok: false, reason: 'minutes>60' };
+  if (interactions < 2) return { ok: false, reason: 'interactions<2' };
+  if (hasExternalDependencyRisk(idea)) return { ok: false, reason: 'external-dependency-risk' };
+  return { ok: true, reason: 'pass' };
+}
+
+function buildShortVideoPack(idea) {
+  const rawTitle = String(idea?.title || '趣味互动原型').replace(/[“”"'`]/g, '').trim();
+  const boundedTitle = rawTitle.length > 16 ? `${rawTitle.slice(0, 15)}…` : rawTitle;
+  const hook = `3秒钩子：${boundedTitle}，一上手就停不下来。`;
+  const demoScript = [
+    '镜头1（0-3s）：直接展示最炸裂的视觉效果/反馈瞬间。',
+    '镜头2（3-8s）：手指快速操作（拖拽/滑动/捏合）触发连锁反馈。',
+    '镜头3（8-14s）：展示“上瘾点”（连击、变形、音画同步、排行榜）。',
+    '镜头4（14-20s）：给出结果卡片并引导“你也来试试”。',
+  ];
+  const hashtags = ['#有趣App', '#特效交互', '#小游戏原型', '#AI创意', '#今天做点好玩的'];
+
+  return {
+    shortTitle: boundedTitle,
+    hook3s: hook,
+    demoScript20s: demoScript,
+    hashtags,
+  };
+}
+
+function attachIdeaEnhancements(idea, scoreCard) {
+  const type = classifyIdeaType(idea);
+  const fingerprint = buildStructureFingerprint(idea);
+  const motif = pickMotif(idea);
+  const feasibility = passFeasibilityGate(idea);
+
+  return {
+    ...idea,
+    ideaType: type,
+    structureFingerprint: fingerprint,
+    motif,
+    viralScore: scoreCard?.viralScore ?? 0,
+    viralBreakdown: scoreCard?.viralBreakdown ?? null,
+    feasibilityGate: feasibility,
+    shortVideoPack: buildShortVideoPack(idea),
+  };
+}
+
+function getRecentAntiRepeatSignals(ideas = []) {
+  const nowMs = Date.now();
+  const threeDaysMs = 3 * 24 * 60 * 60 * 1000;
+  const recent = ideas.filter(i => {
+    const t = Date.parse(i?.createdAt || i?.implementedAt || 0);
+    return Number.isFinite(t) && (nowMs - t) <= threeDaysMs;
+  });
+
+  const fingerprintSet = new Set(recent.map(buildStructureFingerprint));
+  const motifCount = {};
+  for (const idea of recent) {
+    const m = pickMotif(idea);
+    motifCount[m] = (motifCount[m] || 0) + 1;
+  }
+  return { fingerprintSet, motifCount };
+}
+
+function summarizeWeeklyFun(backlogIdeas = []) {
+  const now = Date.now();
+  const weekMs = 7 * 24 * 60 * 60 * 1000;
+  const weekly = backlogIdeas.filter(i => {
+    const t = Date.parse(i?.createdAt || i?.implementedAt || 0);
+    return Number.isFinite(t) && (now - t) <= weekMs;
+  });
+
+  const byType = { effect: 0, game: 0, wildcard: 0 };
+  const interactionCounter = new Map();
+  const top = [];
+
+  for (const idea of weekly) {
+    const type = classifyIdeaType(idea);
+    byType[type] = (byType[type] || 0) + 1;
+    const interactions = (idea.coreInteractions || []).map(normalizeInteractionLabel);
+    for (const it of interactions) {
+      if (!it) continue;
+      interactionCounter.set(it, (interactionCounter.get(it) || 0) + 1);
+    }
+    top.push({ title: idea.title, viralScore: Number(idea.viralScore || 0) });
+  }
+
+  const topInteractions = [...interactionCounter.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8);
+
+  top.sort((a, b) => b.viralScore - a.viralScore);
+
+  return {
+    total: weekly.length,
+    byType,
+    topInteractions,
+    topIdeas: top.slice(0, 10),
+    generatedAt: new Date().toISOString(),
+  };
+}
 
 // =====================================================================
 //  V2-specific Pipeline Phases
@@ -70,17 +213,16 @@ async function v2PlanPhase(providers, ctx) {
 
   Current backlog keyword distribution: [${[...new Set(existingKeywords)].slice(0, 30).join(', ')}]
 
-  Task: Create A DIVERSITY PLAN and search queries for discovering fresh micro-app ideas.
+  Task: Create A DIVERSITY PLAN and search queries for discovering FUN, INTERACTIVE, and VISUAL-HEAVY app ideas.
 
   STEP 1 – Diversity Assessment:
-  - Identify which domains from the "Current Live Job Taxonomy" are UNDERREPRESENTED in the current backlog.
-  - Identify which interaction primitives from [drag-drop, swipe, pinch-zoom, long-press, slider, toggle, canvas-draw, timeline, card-stack, sort-filter, scroll-reveal, gesture-ring, shake, voice-input, camera-feed, tap-counter] are MISSING.
-  - CRITICAL: Prioritize domains from the taxonomy that serve traditional frontline workers (餐饮, 建筑, 物业, 配送, 蓝领, 制造业).
+  - Focus on "FOR FUN" categories: [Indie Games, Visual Effects, Creative Tools, Digital Toys, Satisfying UI, Interactive Art].
+  - Identify missing interaction primitives from [drag-drop, swipe, pinch-zoom, long-press, slider, toggle, canvas-draw, timeline, card-stack, sort-filter, scroll-reveal, gesture-ring, shake, acceleration, camera-vfx].
+  - CRITICAL: Prioritize "Wow Factor" and "Tactile Satisfaction" over business utility.
 
   STEP 2 – Generate 8 search queries:
-  - 4 queries in English (global: Product Hunt, Indie Hackers, HN, subreddits for specific jobs)
-  - 4 queries in ${LANG} (local pain points in those jobs)
-  - Each query must target an UNDERREPRESENTED domain from our taxonomy
+  - 4 queries in English (targeting: CodePen trends, ShaderToy, itch.io small games, mobile visual effects, "useless" but fun websites)
+  - 4 queries in ${LANG} (targeting: 趣味小工具, 解压神器, 创意交互, 视觉特效)
   - Ensure queries do NOT repeat themes from "RECENT TRENDS ANALYZED YESTERDAY"
 
   STEP 3 – Output a diversity plan.
@@ -158,6 +300,19 @@ async function v2PlanPhase(providers, ctx) {
   }
 
   diversityPlan = normalizeDiversityPlan(diversityPlan);
+  diversityPlan.targetCount = FUN_TARGET_COUNT;
+  diversityPlan.funQuota = { effect: 2, game: 2, wildcard: 1 };
+
+  try {
+    const backlog = await store.readJson(BACKLOG, { ideas: [] });
+    const items = normalizeIdeaList(backlog).ideas || [];
+    const antiRepeat = getRecentAntiRepeatSignals(items);
+    diversityPlan.recentFingerprints = [...antiRepeat.fingerprintSet];
+    diversityPlan.recentMotifCount = antiRepeat.motifCount;
+  } catch {
+    diversityPlan.recentFingerprints = [];
+    diversityPlan.recentMotifCount = {};
+  }
 
   if (eventLog) await eventLog.emit('planner.complete', { runId, queryCount: queries.length, diversityPlan });
   console.log(`[V2:Planner] ${queries.length} queries planned, targeting ${diversityPlan.minDomains} domains`);
@@ -171,42 +326,35 @@ async function v2IdeatePhase(researchContext, planMeta, providers, ctx) {
 
   console.log('[V2:Ideator] Generating diverse candidate ideas...');
 
-  const targetCount = (planMeta.targetCount || 8) * 2; // generate 2x for selection
+  const targetCount = Math.ceil((planMeta.targetCount || 8) * 1.6); // generate 1.6x for selection (keep output manageable for LLM)
 
   const prompt = `
   Context from Global & Local App Research:
   ${researchContext.slice(0, 10000)}
 
   Diversity Requirements:
-  - Generate ${targetCount} "Micro-App" ideas (we'll select the best half later)
-  - MUST cover these underrepresented domains: ${JSON.stringify(planMeta.underrepresentedDomains || planMeta.validDomains?.slice(0, 6))}
-  - MUST use at least ${planMeta.minInteractions || 4} DIFFERENT interaction primitives from: ${JSON.stringify(planMeta.validInteractions || [])}
-  - NO TWO ideas should share the SAME primary domain + interaction combination
+  - Generate ${targetCount} "Fun Micro-App" ideas (we'll select the best half later)
+  - Themes: Casual Games, Visual Effects (Canvas/WebGL/SVG), Creative Audio/Video, "Useless" but satisfying toys.
+  - MUST use at least ${planMeta.minInteractions || 4} DIFFERENT interaction primitives.
   
   IMPORTANT: All fields in the resulting JSON MUST be written in ${LANG}. 
   
-  Philosophy: "Simple, Fast, Tactile, Self-Contained".
+  Philosophy: "Fun, Tactile, Viral, Visually Stunning".
   
   Hard Constraints:
   1. NO Login, NO Backend, NO Paid Keys.
   2. Must be buildable in React+Tailwind in < 60 mins.
-  3. Use local mock data or browser APIs (localStorage, Canvas, Web Audio, WebRTC) when real data isn't available.
-  4. BANNED TITLE WORDS: Do NOT use "模拟器", "模拟", "演练", "离线" in titles.
-  5. BANNED PATTERNS: No "XX参数调节器", "XX手感实验室".
-  6. TARGET REAL INDUSTRY PERSONAS (at least HALF of ideas must be for NON-tech workers):
-     - 🍳 餐饮: recipe costing, prep timer, menu maker
-     - 🏗️ 工地/维修: measurement converter, material estimator, safety checklist
-     - 💇 美容/手艺: appointment card, portfolio showcase, color mixer
-     - 🏪 小商户/摊贩: daily tally, inventory countdown, price tag maker
-     - 👶 家长/护理: medication schedule, growth tracker, meal planner
-     - 🎓 学生/考生: flashcard battle, formula quick-ref, study timer
-     - 🏋️ 健身教练: rep counter, circuit builder, progress card
-     - 🚚 物流/快递: route sorter, delivery receipt maker
-     - 🌾 农业: planting calendar, harvest tracker
-     - 📸 内容创作者: thumbnail composer, caption generator
-  7. Also consider: calculators for specific trades, checklist/SOP builders, one-day dashboards, randomizers, timers with presets, camera→organize→export tools.
-  8. Each idea must feel like a COMPLETE tiny product for a SPECIFIC persona.
-  9. The hudScenario must name a SPECIFIC persona (如 "街边奶茶店老板"), not generic "用户".
+  3. Use local mock data or browser APIs (localStorage, Canvas, Web Audio, WebRTC, Framer Motion).
+  4. BANNED TITLE WORDS: Do NOT use "模拟器", "模拟", "演练", "离线", "助手", "管理器".
+  5. BANNED PATTERNS: No "XX参数调节器", "XX手感实验室", "办公工具".
+  6. TARGET PERSONAS (Focus on "The Bored User" or "The Creative"):
+     - 🎮 Casual Gamer: simple physics mechanics, high-score chasers, puzzles.
+     - 🎨 Digital Artist: brush effects, pattern generators, color experiments.
+     - 🧘 Zen Seeker: satisfying sounds, particle systems, breath guides.
+     - 🃏 Prankster/Social: fun generators, meme makers, interaction tricks.
+  7. Also consider: physics-based draggable toys, generative art, soundboards, SVG filters, 3D CSS effects.
+  8. Each idea must feel like a "Wow" experience.
+  9. The hudScenario must describe the "Fun Moment" or "Satisfying Interaction".
 
   Return JSON ONLY:
   [
@@ -219,15 +367,22 @@ async function v2IdeatePhase(researchContext, planMeta, providers, ctx) {
       "keywords": ["domain1", "domain2"],
       "mockDataStrategy": "详细的本地 Mock 逻辑方案",
       "complexityBudget": {"minutes": 60, "screens": 2, "interactions": 3},
-      "sources": [{"title": "source", "url": "..."}]
+      "sources": [{"title": "source", "url": "..."}],
+      "ideaType": "effect|game|wildcard",
+      "shortVideoPack": {
+        "shortTitle": "10-16字标题",
+        "hook3s": "3秒钩子文案",
+        "demoScript20s": ["分镜1", "分镜2", "分镜3", "分镜4"],
+        "hashtags": ["#标签1", "#标签2", "#标签3"]
+      }
     }
   ]
   `;
 
   const result = await callWithRetry(
-    () => llm.complete(prompt),
+    () => llm.complete(prompt, { timeout: 300_000 }),
     (text) => extractJsonArray(text),
-    { maxAttempts: 2, delayMs: 3000, logDir, runId, operationName: 'ideator' },
+    { maxAttempts: 3, delayMs: 5000, logDir, runId, operationName: 'ideator' },
   );
 
   let ideas = [];
@@ -238,6 +393,249 @@ async function v2IdeatePhase(researchContext, planMeta, providers, ctx) {
   if (eventLog) await eventLog.emit('ideator.complete', { runId, candidateCount: ideas.length });
   console.log(`[V2:Ideator] Generated ${ideas.length} candidate ideas`);
   return ideas;
+}
+
+async function v2CritiquePhase(candidateIdeas, providers, ctx) {
+  const { llm } = providers;
+  const { eventLog, runId, logDir, lang = 'zh-CN' } = ctx;
+
+  console.log(`[V2:Critique] Evaluating ${candidateIdeas.length} fun candidates...`);
+
+  const ideasForReview = candidateIdeas.map((idea, i) => ({
+    idx: i,
+    title: idea.title,
+    hudScenario: idea.hudScenario,
+    keywords: idea.keywords,
+    coreInteractions: idea.coreInteractions,
+    ideaType: classifyIdeaType(idea),
+  }));
+
+  const prompt = `
+  Review these ${candidateIdeas.length} fun app idea candidates:
+  ${JSON.stringify(ideasForReview, null, 1)}
+
+  For each idea, output:
+  1) Base scores (0-10): novelty, feasibility, coverage, risk
+  2) Viral scores (0-10): hook3s, playability20s, shareability, recordability
+  3) feasibilityGate: pass/fail based on these rules:
+     - minutes <= 60
+     - has >=2 core interactions
+     - no required backend/login/external paid API
+
+  Output in ${lang}. JSON ONLY:
+  [
+    {
+      "ideaIdx": 0,
+      "novelty": 8,
+      "feasibility": 9,
+      "coverage": 7,
+      "risk": 2,
+      "hook3s": 9,
+      "playability20s": 8,
+      "shareability": 7,
+      "recordability": 8,
+      "feasibilityGate": "pass",
+      "reason": "..."
+    }
+  ]
+  `;
+
+  const result = await callWithRetry(
+    () => llm.complete(prompt),
+    (text) => extractJsonArray(text),
+    { maxAttempts: 2, delayMs: 2000, logDir, runId, operationName: 'critic-fun' },
+  );
+
+  const scoreCards = [];
+  if (result.ok && Array.isArray(result.value)) {
+    for (const raw of result.value) {
+      const idx = Number(raw.ideaIdx ?? raw.idx ?? -1);
+      if (idx < 0 || idx >= candidateIdeas.length) continue;
+
+      const card = normalizeScoreCard({
+        ideaId: candidateIdeas[idx].id,
+        novelty: raw.novelty,
+        feasibility: raw.feasibility,
+        coverage: raw.coverage,
+        risk: raw.risk,
+        reason: raw.reason,
+      });
+      computeTotalScore(card);
+
+      const hook3s = Math.max(0, Math.min(10, Number(raw.hook3s) || 0));
+      const playability20s = Math.max(0, Math.min(10, Number(raw.playability20s) || 0));
+      const shareability = Math.max(0, Math.min(10, Number(raw.shareability) || 0));
+      const recordability = Math.max(0, Math.min(10, Number(raw.recordability) || 0));
+      const viralScore = Number(((hook3s + playability20s + shareability + recordability) / 4).toFixed(2));
+
+      scoreCards.push({
+        ...card,
+        feasibilityGate: String(raw.feasibilityGate || '').toLowerCase() === 'pass' ? 'pass' : 'fail',
+        viralScore,
+        viralBreakdown: { hook3s, playability20s, shareability, recordability },
+      });
+    }
+  }
+
+  if (scoreCards.length === 0) {
+    for (const idea of candidateIdeas) {
+      const base = normalizeScoreCard({ ideaId: idea.id, novelty: 6, feasibility: 7, coverage: 6, risk: 3, reason: 'fallback' });
+      computeTotalScore(base);
+      scoreCards.push({
+        ...base,
+        feasibilityGate: passFeasibilityGate(idea).ok ? 'pass' : 'fail',
+        viralScore: 7,
+        viralBreakdown: { hook3s: 7, playability20s: 7, shareability: 7, recordability: 7 },
+      });
+    }
+  }
+
+  scoreCards.sort((a, b) => {
+    const aMix = (a.totalScore * 0.6) + (a.viralScore * 0.4);
+    const bMix = (b.totalScore * 0.6) + (b.viralScore * 0.4);
+    return bMix - aMix;
+  });
+
+  if (eventLog) {
+    await eventLog.emit('critic.complete', {
+      runId,
+      evaluatedCount: scoreCards.length,
+      topScore: scoreCards[0]?.totalScore,
+      topViral: scoreCards[0]?.viralScore,
+    });
+  }
+
+  return scoreCards;
+}
+
+function v2SelectionPhase(candidateIdeas, scoreCards, planMeta, _ctx) {
+  const selectedIdeas = [];
+  const scoreMap = new Map(scoreCards.map(c => [c.ideaId, c]));
+  const usedDomains = new Set();
+  const usedInteractions = new Set();
+
+  const quotas = { ...(planMeta.funQuota || { effect: 2, game: 2, wildcard: 1 }) };
+  const recentFingerprints = new Set(planMeta.recentFingerprints || []);
+  const motifCount = { ...(planMeta.recentMotifCount || {}) };
+
+  const sorted = [...candidateIdeas].sort((a, b) => {
+    const as = scoreMap.get(a.id);
+    const bs = scoreMap.get(b.id);
+    const amix = (as?.totalScore || 0) * 0.6 + (as?.viralScore || 0) * 0.4;
+    const bmix = (bs?.totalScore || 0) * 0.6 + (bs?.viralScore || 0) * 0.4;
+    return bmix - amix;
+  });
+
+  const targetCount = planMeta.targetCount || FUN_TARGET_COUNT;
+
+  const trySelect = (idea, strictQuota = true) => {
+    if (selectedIdeas.length >= targetCount) return false;
+    const score = scoreMap.get(idea.id);
+    if (!score) return false;
+
+    const type = classifyIdeaType(idea);
+    const fingerprint = buildStructureFingerprint(idea);
+    const motif = pickMotif(idea);
+    const gate = passFeasibilityGate(idea);
+
+    // feasibility gate + viral threshold
+    if (!gate.ok) return false;
+    if ((score.feasibilityGate || 'fail') !== 'pass') return false;
+    if ((score.viralScore || 0) < VIRAL_THRESHOLD) return false;
+
+    // structural anti-repeat
+    if (recentFingerprints.has(fingerprint)) return false;
+    if ((motifCount[motif] || 0) >= 1) return false;
+
+    // quota phase
+    if (strictQuota && (quotas[type] || 0) <= 0) return false;
+
+    const enhanced = attachIdeaEnhancements(idea, score);
+    selectedIdeas.push({ ...enhanced, _score: score });
+    for (const kw of (idea.keywords || [])) usedDomains.add(kw);
+    for (const i of (idea.coreInteractions || []).map(normalizeInteractionLabel)) {
+      if (i) usedInteractions.add(i);
+    }
+
+    recentFingerprints.add(fingerprint);
+    motifCount[motif] = (motifCount[motif] || 0) + 1;
+    quotas[type] = Math.max(0, (quotas[type] || 0) - 1);
+    return true;
+  };
+
+  // Pass 1: strict quota fill (2 effect + 2 game + 1 wildcard)
+  for (const idea of sorted) {
+    if (selectedIdeas.length >= targetCount) break;
+    trySelect(idea, true);
+  }
+
+  // Pass 2: relax quota, keep quality gates
+  if (selectedIdeas.length < targetCount) {
+    for (const idea of sorted) {
+      if (selectedIdeas.length >= targetCount) break;
+      if (selectedIdeas.find(x => x.id === idea.id)) continue;
+      trySelect(idea, false);
+    }
+  }
+
+  // ---- Cold Start Protection (Pass 3) ----
+  // If strict thresholds yield too few results (common on first runs or
+  // after a strategy pivot), progressively lower the viral bar and relax
+  // motif limits so we still guarantee output.
+  if (selectedIdeas.length < targetCount) {
+    const coldThreshold = Math.max(5, VIRAL_THRESHOLD - 0.5); // e.g. 7.5 → 7.0
+    console.warn(`[V2:Select] Cold-start: only ${selectedIdeas.length}/${targetCount} — lowering viral threshold to ${coldThreshold}`);
+
+    for (const idea of sorted) {
+      if (selectedIdeas.length >= targetCount) break;
+      if (selectedIdeas.find(x => x.id === idea.id)) continue;
+
+      const score = scoreMap.get(idea.id);
+      if (!score) continue;
+      const gate = passFeasibilityGate(idea);
+      if (!gate.ok) continue;
+      if ((score.feasibilityGate || 'fail') !== 'pass') continue;
+      if ((score.viralScore || 0) < coldThreshold) continue;
+
+      const fingerprint = buildStructureFingerprint(idea);
+      if (recentFingerprints.has(fingerprint)) continue;
+      // relax motif limit: allow up to 2 in cold-start
+      const motif = pickMotif(idea);
+      if ((motifCount[motif] || 0) >= 2) continue;
+
+      const enhanced = attachIdeaEnhancements(idea, score);
+      enhanced.coldStart = true;
+      selectedIdeas.push({ ...enhanced, _score: score });
+      recentFingerprints.add(fingerprint);
+      motifCount[motif] = (motifCount[motif] || 0) + 1;
+    }
+
+    // Pass 4: last resort — fill with any feasible idea regardless of viral score
+    if (selectedIdeas.length < targetCount) {
+      console.warn(`[V2:Select] Cold-start still short (${selectedIdeas.length}/${targetCount}) — filling with top-scoring remaining`);
+      for (const idea of sorted) {
+        if (selectedIdeas.length >= targetCount) break;
+        if (selectedIdeas.find(x => x.id === idea.id)) continue;
+        const score = scoreMap.get(idea.id);
+        if (!score) continue;
+        const gate = passFeasibilityGate(idea);
+        if (!gate.ok) continue;
+
+        const enhanced = attachIdeaEnhancements(idea, score);
+        enhanced.coldStart = true;
+        selectedIdeas.push({ ...enhanced, _score: score });
+      }
+    }
+  }
+
+  const coldCount = selectedIdeas.filter(i => i.coldStart).length;
+  console.log(`[V2:Select] ${selectedIdeas.length}/${candidateIdeas.length} selected with quota ${JSON.stringify(planMeta.funQuota || {})}${coldCount ? ` (${coldCount} cold-start)` : ''}`);
+
+  return {
+    selectedIdeas,
+    usedDomains: [...usedDomains],
+    usedInteractions: [...usedInteractions],
+  };
 }
 
 async function v2SummarizePhase(researchContext, providers, _ctx) {
@@ -324,6 +722,7 @@ async function v2PersistPhase(result, providers, ctx) {
   }
 
   // Dedupe & Save to backlog (atomic + locked)
+  let backlogIdeasAfterSave = [];
   await store.withLock(BACKLOG, async () => {
     const backlog = normalizeIdeaList(await store.readJson(BACKLOG, { ideas: [] }));
 
@@ -353,6 +752,7 @@ async function v2PersistPhase(result, providers, ctx) {
 
     backlog.ideas = Array.from(byId.values());
     backlog.updatedAt = clock.now();
+    backlogIdeasAfterSave = backlog.ideas;
     await store.writeJson(BACKLOG, backlog);
 
     if (eventLog) {
@@ -372,6 +772,40 @@ async function v2PersistPhase(result, providers, ctx) {
 
     console.log(`[V2:Persist] Pipeline complete: +${added} ideas, ${skipped} deduped, ${usedDomains?.length || 0} domains covered`);
   });
+
+  // Weekly report (fun strategy)
+  try {
+    const weekly = summarizeWeeklyFun(backlogIdeasAfterSave);
+    const weeklyMd = [
+      '# Weekly Fun Generation Report',
+      '',
+      `- Generated At: ${weekly.generatedAt}`,
+      `- Last 7 Days Ideas: ${weekly.total}`,
+      '',
+      '## Type Mix',
+      `- Effect: ${weekly.byType.effect || 0}`,
+      `- Game: ${weekly.byType.game || 0}`,
+      `- Wildcard: ${weekly.byType.wildcard || 0}`,
+      '',
+      '## Top Interactions',
+      ...(weekly.topInteractions.length
+        ? weekly.topInteractions.map(([name, count]) => `- ${name}: ${count}`)
+        : ['- (none)']),
+      '',
+      '## Top Viral Ideas',
+      ...(weekly.topIdeas.length
+        ? weekly.topIdeas.map((x, idx) => `${idx + 1}. ${x.title} (viral=${x.viralScore})`)
+        : ['- (none)']),
+      '',
+      '## Next Week Suggestion',
+      '- Keep baseline ratio: 2 Effects + 2 Games + 1 Wildcard.',
+      '- If game count underperforms by viral score, shift to 3 Effects + 1 Game + 1 Wildcard.',
+    ].join('\n');
+
+    await store.writeText(path.join(DATA, 'fun_weekly_report.md'), weeklyMd);
+  } catch (e) {
+    console.warn(`[V2:Persist] Failed to write weekly report: ${e.message}`);
+  }
 }
 
 // =====================================================================
@@ -382,8 +816,8 @@ export const v2Phases = {
   plan: v2PlanPhase,
   // research: uses default from pipeline (defaultResearchPhase)
   ideate: v2IdeatePhase,
-  // critique: uses default from pipeline (defaultCritiquePhase)
-  // select: uses default from pipeline (defaultSelectionPhase)
+  critique: v2CritiquePhase,
+  select: v2SelectionPhase,
   summarize: v2SummarizePhase,
   persist: v2PersistPhase,
 };
@@ -393,13 +827,57 @@ export const v2Phases = {
 // =====================================================================
 
 async function main() {
+  const isDryRun = ['1', 'true', 'yes'].includes(String(process.env.DRY_RUN || '').toLowerCase());
   const providers = await createProviders();
   const runId = generateRunId();
   const eventLog = createEventLogger({ logDir: LOGS_DIR });
 
+  if (isDryRun) {
+    console.log('\n========== DRY-RUN MODE ==========');
+    console.log('Pipeline will run normally but will NOT write to backlog or short-video-generate.');
+    console.log('Results will be printed to stdout for review.\n');
+  }
+
+  // In dry-run mode, replace persist with a read-only version
+  const phases = isDryRun
+    ? {
+        ...v2Phases,
+        persist: async (result, _providers, _ctx) => {
+          const { selectedIdeas, scoreCards, planMeta } = result;
+          console.log('\n========== DRY-RUN RESULTS ==========\n');
+          console.log(`Candidates generated: ${result.candidateIdeas?.length || 0}`);
+          console.log(`Score cards: ${scoreCards.length}`);
+          console.log(`Selected: ${selectedIdeas.length} / target ${planMeta.targetCount || FUN_TARGET_COUNT}`);
+          console.log(`Quota plan: ${JSON.stringify(planMeta.funQuota || {})}`);
+          console.log(`Viral threshold: ${VIRAL_THRESHOLD}`);
+          console.log('');
+
+          for (const idea of selectedIdeas) {
+            const type = idea.ideaType || classifyIdeaType(idea);
+            const viral = idea.viralScore ?? idea._score?.viralScore ?? '?';
+            const total = idea._score?.totalScore ?? '?';
+            const cold = idea.coldStart ? ' [cold-start]' : '';
+            console.log(`  [${type.padEnd(8)}] ${idea.title}`);
+            console.log(`           viral=${viral}  total=${total}  motif=${idea.motif || pickMotif(idea)}${cold}`);
+            if (idea.shortVideoPack) {
+              console.log(`           hook: ${idea.shortVideoPack.hook3s}`);
+            }
+            console.log(`           gate=${idea.feasibilityGate?.reason || 'unknown'}`);
+            console.log('');
+          }
+
+          if (selectedIdeas.length === 0) {
+            console.warn('WARNING: No ideas passed all gates — consider lowering DAILY_APP_LAB_VIRAL_THRESHOLD.');
+          }
+
+          console.log('========== END DRY-RUN (nothing written) ==========\n');
+        },
+      }
+    : v2Phases;
+
   await runResearchPipeline({
     providers,
-    phases: v2Phases,
+    phases,
     runId,
     eventLog,
     logDir: path.join(LOGS_DIR, 'diagnostics'),
