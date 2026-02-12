@@ -85,14 +85,14 @@ else
   fi
 fi
 
-# refill backlog if low (using job-polling)
+# refill backlog if low — use V2 Fun Pipeline (planner_research.mjs)
 if [ -f "$PROJECT_ROOT/runtime/data/idea_backlog.json" ]; then
   # Simple grep for status:"new"
   NEW_COUNT=$(grep -c '"status": "new"' "$PROJECT_ROOT/runtime/data/idea_backlog.json" || echo 0)
   log "backlog_new_status_count=$NEW_COUNT"
   if [ "$NEW_COUNT" -lt 20 ]; then
-    log "action=refill_backlog_via_job_inspiration"
-    node "$PROJECT_ROOT/core/scripts/process_job_inspiration.mjs" 2>&1 | tee -a "$TRACE_LOG" || log "WARNING: job inspiration failed"
+    log "action=refill_backlog_via_fun_pipeline"
+    node "$PROJECT_ROOT/core/modules/planner_research.mjs" 2>&1 | tee -a "$TRACE_LOG" || log "WARNING: fun pipeline failed"
   fi
 fi
 
