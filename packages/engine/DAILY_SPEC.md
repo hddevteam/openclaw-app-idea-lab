@@ -209,13 +209,59 @@ Each daily project must clearly state at least one real-world application scenar
 ## Tech Stack & Styling (Stability Focused)
 
 ### CSS Frameworks & Styling
-- **Tailwind CSS** (Preferred for speed and consistency)
+- **Tailwind CSS** (Preferred for UI chrome — buttons, layout, typography)
 - **CSS Modules** (For isolated component styles)
 - **Standard CSS** (Variable-based, modern layouts)
+- **Canvas / WebGL / SVG** (For visual effects, particle systems, generative art — see Visual App section)
 
 ### UI Framework
 - **React 18+** (Standard Hooks, Context, Suspsense)
 - **Vite** (Standard build tool)
+
+### When to Use Canvas vs Tailwind
+| App Type | Primary Rendering | Tailwind Role |
+|----------|-------------------|---------------|
+| **Visual Effect / Digital Toy** | `<canvas>` (2D or WebGL), 70%+ viewport | Minimal — surrounding controls only |
+| **Game** | `<canvas>` for game world, React for HUD/menus | Score display, menus, overlays |
+| **Tool / Utility** | React DOM with Tailwind | Full layout and styling |
+
+## Visual App Excellence Guide (Effect & Game Types)
+
+When the project is a visual effect, digital toy, or game, **visual impact is the #1 priority**. Follow these guidelines:
+
+### Canvas-First Architecture
+- Use `<canvas>` as the main rendering surface (minimum 70% of viewport)
+- Implement a proper render loop with `requestAnimationFrame`
+- Separate the render engine into its own module (e.g., `src/engine.js` or `src/particles.js`)
+- Use React only for the control panel, HUD, and UI chrome
+
+### Visual Techniques (use 2+ per project)
+- **Particle Systems**: 100-500 particles with physics (gravity, bounce, friction, velocity trails)
+- **Generative Patterns**: Perlin/simplex noise fields, fractals, L-systems, voronoi tessellation
+- **Color & Light**: Radial/conic gradient animations, color cycling, bloom/glow compositing
+- **Physics Simulation**: Verlet integration, spring systems, cloth simulation, fluid dynamics
+- **Procedural Textures**: Noise-based marble/fire/smoke, reaction-diffusion patterns
+- **Post-processing**: Multi-layer canvas compositing, blur passes, chromatic aberration
+
+### Color Philosophy for Visual Apps
+- **Bold is beautiful**: High-saturation, vibrant colors make visual toys MEMORABLE
+- **Neon & glow effects are ENCOURAGED** for effect apps (unlike tool apps)
+- Use the theme.json palette as a starting point, then AMPLIFY — add glow, trails, bloom
+- Dark backgrounds (`#0a0a0a` to `#1a1a2e`) make particles and effects POP
+- Color cycling and HSL rotation create hypnotic, share-worthy visuals
+
+### Interaction Design for Visual Apps
+- Every touch/mouse move → IMMEDIATE visual response (< 16ms latency)
+- Gyroscope/accelerometer for mobile when available (fallback to touch)
+- Multi-touch support for pinch/rotate gestures
+- Satisfying micro-feedback: particle bursts on tap, ripple on drag, trail on swipe
+
+### Game-Specific Guidelines
+- Clear game loop: Start → Play → Score → Game Over → Replay
+- "Juice" every interaction: screen shake, particle bursts, scale bounces
+- Progressive difficulty curve
+- localStorage high score with personal best display
+- Share-worthy moment: screenshot/score card export
 
 ### Animation & Interaction Libraries
 

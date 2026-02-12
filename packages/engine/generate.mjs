@@ -49,6 +49,18 @@ const MODEL = process.env.AZURE_OPENAI_MODEL || 'gpt-5.2';
 const AIDER = process.env.DAILY_APP_LAB_AIDER_BIN || 'aider';
 const LANG = process.env.DAILY_APP_LAB_LANG || 'zh-CN';
 
+// --- Idea Type Classification (mirrors planner_research.mjs logic) ---
+function classifyIdeaTypeFromText(title, scenario, keywords) {
+  const text = `${title || ''} ${scenario || ''} ${(keywords || []).join(' ')}`.toLowerCase();
+  const gameHints = ['game', '游戏', 'score', 'boss', 'puzzle', 'arcade', '闯关', '拼图', '棋', '对战'];
+  const fxHints = ['vfx', 'shader', '粒子', '特效', 'visual', 'canvas', 'webgl', 'svg', 'glow',
+    '陀螺仪', 'particle', '万花筒', '星尘', '纹章', '故障', 'glitch', '哈哈镜', '果冻',
+    '流体', 'fluid', '烟花', 'firework', '光影', 'aurora', '极光'];
+  if (gameHints.some(k => text.includes(k))) return 'game';
+  if (fxHints.some(k => text.includes(k))) return 'effect';
+  return 'wildcard';
+}
+
 const nowTag = () => {
   const d = new Date();
   const yyyy = d.getFullYear();
@@ -147,6 +159,12 @@ async function main() {
     await fs.appendFile(logFile, `Auto-loaded idea from queue: ${title}\n`).catch(()=>{});
   }
 
+  // --- Idea Type Detection ---
+  // Detect idea type for prompt customization (effect / game / wildcard)
+  const ideaType = idea?.ideaType || classifyIdeaTypeFromText(title, scenario, idea?.keywords);
+  const isVisualApp = ideaType === 'effect' || ideaType === 'game';
+  await fs.appendFile(logFile, `Idea Type: ${ideaType} (isVisualApp: ${isVisualApp})\n`).catch(()=>{});
+
   // Stability logic: Fixed tech stack to reduce build failures and ensure reliable output
   const chosenStyling = 'Tailwind CSS (standard v3 via PostCSS)';
   const chosenUI = 'React 18';
@@ -155,31 +173,84 @@ async function main() {
     await writeBuildStatus('running', { title, outId, progress: 10, stage: 'coding' });
 
     const specPath = path.join(ROOT, 'DAILY_SPEC.md');
-    const msg = [
-    `Act as an expert app developer. Your task is to build a high-quality, interactive React app for the following project:`,
-    `- Project Name: ${title}`,
-    `- Scenario: ${scenario}`,
-    `\nMandatory Technical Standards:`,
-    `- Read and strictly follow ALL standards in DAILY_SPEC.md.`,
-    `- Tech stack: ${chosenUI} + ${chosenStyling}.`,
-    `- CRITICAL THEME: Use the palette defined in 'theme.json'. Map these to CSS variables in your index.css:`,
-    ...Object.entries(theme.palette.colors).map(([k, v]) => `  ${k}: ${v};`),
-    `- CRITICAL AUTO-DEMO: On first load, the app MUST automatically start a high-impact "Auto-Demo" or "Hero Walkthrough" (using framer-motion for smooth transitions). This should showcase the core workflow autonomously to give the user an immediate "Wow" effect. 
-    - REPLAY BUTTON: You MUST include a distinct "Replay Demo" or "Watch Showcase" button in the UI to allow triggering this sequence manually.
-    - VISUAL STYLE: Use local pulsating highlights and element scaling/glow effects to guide the user's eye. Do NOT use full-screen dimming masks or overlays that block the UI; the interface must remain crystal clear and visible throughout the demo.`,
-    `- CRITICAL STYLE: You MUST provide 'tailwind.config.js' and 'postcss.config.js'. Use refined, modern UI styling (Subtle shadows, purposeful spacing, and clean typography). Avoid overused generic "AI-style" neon gradients or heavy glassmorphism unless it strictly fits the persona. All primary UI elements (buttons, highlights, focus rings) must use the generated theme variables.`,
-    `- CRITICAL INTERACTION: Follow "Drag & Drop Safety" in DAILY_SPEC.md. Use 'framer-motion' for physics and animations.`,
-    `- Language: Use ${LANG} for ALL UI and content.`,
-    `- No external APIs. Use a "SimulationEngine" for all data.`,
-    `- Ensure 'npm run build -- --base ./' works.` + (scenario ? `\n- CRITICAL: Your README.md MUST include a section '## Scenario' containing exactly the scenario text provided above.` : ''),
-    `\nOutput instructions:`,
-    `- Just output the code. No explanations.`,
-    `- Include all necessary files (~5-7 files maximum).`,
-    `- MUST include a README.md file (does not count towards the file limit).`,
-    `- Make sure the app is immediately usable with demo data.`,
-    `CRITICAL: Do NOT include HUGE external assets, but 50-100 lines of mock JSON/Simulation logic is REQUIRED.`,
-    `CRITICAL: If you need more space, prefer minimal working features over completeness.`,
-  ].filter(Boolean).join('\n');
+    // --- Build prompt based on idea type ---
+    const themeVars = Object.entries(theme.palette.colors).map(([k, v]) => `  ${k}: ${v};`);
+
+    // Shared base prompt
+    const basePrompt = [
+      `Act as an expert app developer. Your task is to build a high-quality, interactive React app for the following project:`,
+      `- Project Name: ${title}`,
+      `- Scenario: ${scenario}`,
+      `\nMandatory Technical Standards:`,
+      `- Read and strictly follow ALL standards in DAILY_SPEC.md.`,
+      `- Tech stack: ${chosenUI} + ${chosenStyling}.`,
+      `- CRITICAL THEME: Use the palette defined in 'theme.json'. Map these to CSS variables in your index.css:`,
+      ...themeVars,
+    ];
+
+    // Visual-heavy prompt (for effect & game types)
+    const visualPrompt = [
+      `- CRITICAL VISUAL IMPACT: This is a VISUAL EXPERIENCE app. The #1 priority is creating a stunning, "can't stop watching" visual effect that makes users say "Wow!" and want to share/record their screen.`,
+      `- RENDERING ENGINE: You MUST use <canvas> (Canvas 2D or WebGL) as the PRIMARY rendering surface for the core visual effect. Tailwind CSS is only for the minimal surrounding UI (controls, buttons). The canvas should occupy at least 70% of the viewport.`,
+      `- VISUAL TECHNIQUES — use at least 2 of these:`,
+      `  • Particle systems (100-500 particles with physics: gravity, bounce, friction, trails)`,
+      `  • Smooth gradient animations (radial/conic gradients, color cycling, aurora effects)`,
+      `  • Generative art patterns (noise fields, fractals, L-systems, voronoi)`,
+      `  • Physics simulations (springs, verlet integration, cloth, fluid)`,
+      `  • Procedural textures (perlin noise, marble, wood grain, fire)`,
+      `  • Glow/bloom post-processing (composite multiple canvas layers)`,
+      `- ANIMATION: Use requestAnimationFrame for the core render loop at 60fps. Use GSAP or framer-motion for UI transitions only.`,
+      `- COLOR: Bold, vibrant, high-saturation colors are ENCOURAGED. Neon glows, vivid gradients, and high-contrast palettes make visual toys pop. Use the theme.json palette as the base, but amplify it.`,
+      `- INTERACTIVITY: Every user touch/mouse move should produce an IMMEDIATE, satisfying visual response (particles spawn, colors shift, patterns react). Latency must be < 16ms.`,
+      `- AUTO-DEMO: On first load, start an eye-catching automated animation sequence that showcases the visual effect at its best for 5-8 seconds. Include a "Replay" button.`,
+      `- EXPORT: Include a "Save Screenshot" button (canvas.toDataURL → download) and ideally a "Record GIF" or screen-record prompt.`,
+    ];
+
+    // Standard tool/utility prompt
+    const standardPrompt = [
+      `- CRITICAL AUTO-DEMO: On first load, the app MUST automatically start a high-impact "Auto-Demo" or "Hero Walkthrough" (using framer-motion for smooth transitions). This should showcase the core workflow autonomously to give the user an immediate "Wow" effect.`,
+      `  - REPLAY BUTTON: You MUST include a distinct "Replay Demo" or "Watch Showcase" button in the UI to allow triggering this sequence manually.`,
+      `  - VISUAL STYLE: Use local pulsating highlights and element scaling/glow effects to guide the user's eye. Do NOT use full-screen dimming masks or overlays that block the UI; the interface must remain crystal clear and visible throughout the demo.`,
+      `- CRITICAL STYLE: You MUST provide 'tailwind.config.js' and 'postcss.config.js'. Use refined, modern UI styling (Subtle shadows, purposeful spacing, and clean typography). Avoid overused generic "AI-style" neon gradients or heavy glassmorphism unless it strictly fits the persona. All primary UI elements (buttons, highlights, focus rings) must use the generated theme variables.`,
+    ];
+
+    // Game-specific additions
+    const gamePrompt = [
+      `- GAME FEEL: Juice every interaction — screen shake on impact, particle bursts on success, satisfying sound-like visual pulses. Make it FEEL good to play.`,
+      `- GAME LOOP: Implement a clear game loop with score, progressive difficulty, and a "Game Over → Play Again" flow.`,
+      `- LEADERBOARD: Store high scores in localStorage. Show a personal best display.`,
+    ];
+
+    // Common tail prompt
+    const tailPrompt = [
+      `- CRITICAL INTERACTION: Follow "Drag & Drop Safety" in DAILY_SPEC.md. Use 'framer-motion' for UI physics and transitions.`,
+      `- Language: Use ${LANG} for ALL UI and content.`,
+      `- No external APIs. Use a "SimulationEngine" for all data.`,
+      `- Ensure 'npm run build -- --base ./' works.` + (scenario ? `\n- CRITICAL: Your README.md MUST include a section '## Scenario' containing exactly the scenario text provided above.` : ''),
+      `\nOutput instructions:`,
+      `- Just output the code. No explanations.`,
+      isVisualApp
+        ? `- Include all necessary files (~6-10 files). Separate the render engine, particle system, and UI into distinct modules.`
+        : `- Include all necessary files (~5-7 files maximum).`,
+      `- MUST include a README.md file (does not count towards the file limit).`,
+      `- Make sure the app is immediately usable with demo data.`,
+      `CRITICAL: Do NOT include HUGE external assets, but 50-100 lines of mock JSON/Simulation logic is REQUIRED.`,
+      isVisualApp
+        ? `CRITICAL: Prioritize VISUAL IMPACT and smooth animation over feature count. A single breathtaking effect beats 5 mediocre features.`
+        : `CRITICAL: If you need more space, prefer minimal working features over completeness.`,
+    ];
+
+    // Assemble final prompt by idea type
+    let typeSpecific;
+    if (ideaType === 'effect') {
+      typeSpecific = visualPrompt;
+    } else if (ideaType === 'game') {
+      typeSpecific = [...visualPrompt, ...gamePrompt];
+    } else {
+      typeSpecific = standardPrompt;
+    }
+
+    const msg = [...basePrompt, ...typeSpecific, ...tailPrompt].filter(Boolean).join('\n');
 
   // Load Azure config
   const az = await getAzureConfig();
