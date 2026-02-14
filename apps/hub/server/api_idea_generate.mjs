@@ -6,12 +6,89 @@ import { callAzureOpenAI, extractTextFromResponse } from './azure_openai_client.
 import { runPlannerResearch } from './research_runner.mjs';
 import { listOutputsAsManifest } from './manifest_dynamic.mjs';
 import { LAB_OUTPUTS } from './config.mjs';
+import { runIdeaReviewStage } from './idea_review_stage.mjs';
 
 import { extractJsonObject } from '../../../packages/shared/extract_json.mjs';
 import { callWithRetry } from '../../../packages/shared/extract_json.mjs';
 import { normalizeIdea, normalizeIdeaList } from '../../../packages/shared/json_contract.mjs';
 import { writeJsonAtomic, readJsonSafe, withFileLock } from '../../../packages/shared/atomic_fs.mjs';
 import { createEventLogger, generateRunId } from '../../../packages/shared/event_logger.mjs';
+
+function splitTokens(input){
+  return String(input || '')
+    .split(/[、,，;；|/\n]+/g)
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+function buildAudienceExplorationGuidance({ sourcesRaw, categories }){
+  const personas = new Set();
+  const industries = new Set();
+  const workflowNeeds = new Set();
+
+  try {
+    const parsed = JSON.parse(String(sourcesRaw || '{"sources":[]}'));
+    const sources = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.sources)
+        ? parsed.sources
+        : [];
+
+    for (const src of sources) {
+      if (!src || typeof src !== 'object') continue;
+      const personaFields = [src.audience, src.targetAudience, src.persona, src.userGroup, src.forWho];
+      for (const val of personaFields) {
+        for (const token of splitTokens(val)) personas.add(token);
+      }
+
+      const industryFields = [src.industry, src.domain, src.category, src.categories, src.vertical];
+      for (const val of industryFields) {
+        for (const token of splitTokens(Array.isArray(val) ? val.join(',') : val)) industries.add(token);
+      }
+
+      const workflowFields = [src.workflow, src.jobToBeDone, src.painPoint, src.problem, src.keyNeed];
+      for (const val of workflowFields) {
+        for (const token of splitTokens(val)) workflowNeeds.add(token);
+      }
+
+      if (Array.isArray(src.tags)) {
+        for (const tag of src.tags.map(String)) {
+          const t = tag.trim();
+          if (!t) continue;
+          if (/(用户|人群|从业|店主|师|员|工|长|生|教练|骑手|博主|创作者)/.test(t)) personas.add(t);
+          else industries.add(t);
+        }
+      }
+    }
+  } catch {
+    // keep fallback path below
+  }
+
+  for (const c of splitTokens(categories)) industries.add(c);
+
+  const personaList = [...personas].slice(0, 12);
+  const industryList = [...industries].slice(0, 12);
+  const workflowList = [...workflowNeeds].slice(0, 10);
+
+  const personaText = personaList.length
+    ? personaList.map(p => `   - ${p}`).join('\n')
+    : '   - 从探索阶段提炼到的非技术一线角色（优先）';
+
+  const industryText = industryList.length
+    ? industryList.map(i => `   - ${i}`).join('\n')
+    : '   - 与当前分类强相关的垂直行业';
+
+  const workflowText = workflowList.length
+    ? workflowList.map(w => `   - ${w}`).join('\n')
+    : [
+      '   - 行业专用估算/计算',
+      '   - SOP/清单/卡片化输出',
+      '   - 日常任务节奏与计时',
+      '   - 采集-整理-导出闭环',
+    ].join('\n');
+
+  return { personaText, industryText, workflowText };
+}
 
 export async function handleIdeaGenerate(req, res, { labRuntime, labRoot }){
   const LANG = process.env.DAILY_APP_LAB_LANG || 'zh-CN';
@@ -51,14 +128,15 @@ export async function handleIdeaGenerate(req, res, { labRuntime, labRoot }){
   })));
 
   const sourcesRaw = await fs.readFile(path.join(labRuntime,'data','idea_sources.json'), 'utf8').catch(() => '{"sources":[]}');
+  const audienceGuidance = buildAudienceExplorationGuidance({ sourcesRaw, categories });
 
   const model = process.env.AZURE_OPENAI_MODEL || 'gpt-5.2';
   const { baseUrl, apiKey } = await readClawdbotAzureConfig();
 
   // Generate 2x candidates for diversity selection
   const generateCount = Math.min(24, count * 2);
-  // Dynamic timeout: 60s base + 15s per extra idea beyond 6
-  const llmTimeoutMs = Math.max(60000, 60000 + Math.max(0, generateCount - 6) * 15000);
+  // Dynamic timeout: 180s base + 20s per extra idea beyond 6
+  const llmTimeoutMs = Math.max(180000, 180000 + Math.max(0, generateCount - 6) * 20000);
 
   const prompt = `You are a product planner for Daily App Lab.
 
@@ -71,6 +149,10 @@ Context:
 
 Goal:
 - Generate ${generateCount} NEW micro-app/web tool ideas (we will select top ${want} later).
+- Before finalizing each idea, you MUST execute these internal checks:
+  Step A) Market duplicate check: compare with known products and tools in research sources; avoid cloning existing tools.
+  Step B) Industry software overlap check: identify overlaps with mainstream vertical software workflows and remove near-duplicates.
+  Step C) Audience analysis: define clear primary audience, their specific pain point, and why this idea is better/faster for them.
 - FOCUS: "Simple, Fast, Tactile".
 - CONSTRAINT: Each idea must be buildable in 60 mins (React+Tailwind).
 - CONSTRAINT: MUST support an "Auto-Demo" mode where the app showcases its core function autonomously on first load (without using full-screen masks or dimming overlays). Include a "Replay" button to re-trigger this.
@@ -79,25 +161,15 @@ Goal:
 CRITICAL — ANTI-REPETITION RULES (your output will be REJECTED if violated):
 1. BANNED TITLE WORDS: Do NOT use "模拟器", "模拟", "演练", "离线" in titles.
 2. BANNED PATTERNS: No "XX参数调节器", "XX手感实验室", "XX模拟器（离线）".
-3. THINK BEYOND TECH WORKERS! At least HALF of ideas must target NON-tech personas:
-   - 🍳 餐饮从业者: recipe costing, prep timer, menu card maker, ingredient substitution
-   - 🏗️ 工地/维修人员: measurement converter, material estimator, safety checklist, job photo log
-   - 🌾 农业/种植: planting calendar, harvest tracker, weather-condition matcher
-   - 💇 美容/手艺人: appointment card generator, portfolio showcase, color mixer
-   - 🚚 物流/快递: route sorter, package counter, delivery receipt maker
-   - 🏪 小商户/摊贩: daily revenue tally, inventory countdown, price tag maker, loyalty stamp card
-   - 👶 家长/护理者: medication schedule, growth milestone tracker, meal rotation planner
-   - 🎓 学生/考生: flashcard battle, formula quick-ref, study timer with Pomodoro
-   - 🏋️ 健身/运动教练: rep counter, circuit builder, client progress card
-   - 🎵 音乐人/表演者: setlist builder, BPM tapper, chord progression dice
-   - 📸 内容创作者: thumbnail composer, caption generator, posting schedule wheel
-4. Also consider these archetypes for ALL personas:
-   - 🧮 Quick calculators/estimators for specific trades
-   - 📋 Checklist/SOP builders that export shareable cards
-   - 📊 Simple dashboards that visualize one day's work
-   - 🎲 Randomizers/generators (menu of the day, workout shuffle, name picker)
-   - ⏱️ Timers with industry-specific presets
-   - 📷 Camera-based tools (scan → organize → export)
+3. USE AUDIENCE EXPLORATION STAGE OUTPUT (avoid hardcoded jobs):
+  - At least HALF of ideas must target NON-tech frontline personas discovered by research.
+  - Prioritized persona candidates from exploration:
+${audienceGuidance.personaText}
+4. Use exploration-derived industries/workflows first:
+  - Prioritized industries:
+${audienceGuidance.industryText}
+  - Workflow/need patterns to transform into products:
+${audienceGuidance.workflowText}
 5. Each idea must feel like a COMPLETE tiny product for a REAL person.
 6. The "hudScenario" must name a SPECIFIC persona (e.g. "街边奶茶店老板", "装修工人", "考研学生"), not generic "用户".
 
@@ -133,6 +205,12 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
       "title": "简洁有趣的产品名（禁止用'模拟器/演练/离线'）",
       "hudScenario": "[具体人物如:奶茶店店员/工地监工/宝妈] 用它来 [做什么] 得到 [什么具体产出]",
       "targetPersona": "具体行业+角色，如'街边早餐店老板'、'外卖骑手'、'幼儿园老师'",
+      "marketGap": "Compared with existing market/industry software, what unique gap does this idea fill?",
+      "audienceInsight": {
+        "primaryAudience": "具体受众",
+        "painPoint": "该受众的具体痛点",
+        "whyNow": "为什么现在值得做，为什么他们会优先用"
+      },
       "visualTheme": "Choose ONE preset: professional (clean, biz), tech (slate, cyber, data), nature (sage, organic), vibrant (bright, energetic), creative (deep purple, magic), minimal (monochrome, zen)",
       "output": "Concrete output users can copy/export/share",
       "coreInteractions": ["Swipe to...", "Drag to...", "Pinch to..."],
@@ -200,37 +278,25 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
     return { id: e.id, date: e.date, title: e.title, v: embed(txt) };
   });
 
-  const accepted = [];
-  const rejected = [];
-  const seen = new Set();
-  // Track diversity coverage
-  const usedDomains = new Set();
-  const usedInteractions = new Set();
+  const review = await runIdeaReviewStage({
+    ideas: normalizedIdeas,
+    lang: LANG,
+    strictness,
+    model,
+    baseUrl,
+    apiKey,
+    manifestSummary,
+    sourcesRaw,
+    histEmb,
+    embed,
+    cosine,
+    diagLogDir,
+    runId,
+    eventLog,
+  });
 
-  for(const idea of normalizedIdeas){
-    const id = String(idea?.id||'');
-    if(!id || seen.has(id)) continue;
-    seen.add(id);
-
-    const txt = `${idea.title||''}\n${idea.hudScenario||''}\n${(idea.keywords||[]).join(' ')}`.trim();
-    const v = embed(txt);
-    let best = { score: -1, match: null };
-    for(const h of histEmb){
-      const s = cosine(v, h.v);
-      if(s > best.score) best = { score: s, match: h };
-    }
-
-    idea.similarity = { score: Number(best.score.toFixed(3)), match: best.match ? { id: best.match.id, date: best.match.date, title: best.match.title } : null };
-
-    if(best.score >= strictness){
-      rejected.push(idea);
-    }else{
-      accepted.push(idea);
-      // Track diversity
-      for (const kw of (idea.keywords || [])) usedDomains.add(kw);
-      for (const ci of (idea.coreInteractions || [])) usedInteractions.add(ci.split(' ')[0]?.toLowerCase());
-    }
-  }
+  const accepted = review.accepted;
+  const rejected = review.rejected;
 
   // *** Diversity-aware selection: pick top `want` ensuring coverage ***
   const finalAccepted = accepted.slice(0, want);
@@ -242,7 +308,10 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
     candidateCount: normalizedIdeas.length,
     acceptedCount: finalAccepted.length,
     rejectedCount: rejected.length,
-    domainsUsed: [...usedDomains],
+    auditRejected: review.stats.auditRejected,
+    batchSimilarityRejected: review.stats.batchSimilarityRejected,
+    audienceOverlapRejected: review.stats.audienceOverlapRejected,
+    domainsUsed: review.stats.usedDomains,
     attempts: llmResult.attempts,
     model,
   });
