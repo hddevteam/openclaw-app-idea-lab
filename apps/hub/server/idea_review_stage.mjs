@@ -31,6 +31,7 @@ export async function runIdeaReviewStage({
   ideas,
   lang,
   strictness,
+  generationMode = 'practical',
   model,
   baseUrl,
   apiKey,
@@ -43,20 +44,27 @@ export async function runIdeaReviewStage({
   runId,
   eventLog,
 }) {
+  const isFunMode = ['fun', 'effect', 'wildcard'].includes(String(generationMode || '').toLowerCase());
+
   const auditPrompt = `You are a strict product strategy auditor.
 
 IMPORTANT: Output MUST be written in ${lang}, except URLs.
 
 Task:
 1) For each candidate idea, check market duplication risk using the provided research sources.
-2) Check overlap risk with existing industry software patterns/workflows.
-3) Analyze audience clarity (persona specificity + pain-point sharpness + willingness to adopt).
+2) ${isFunMode
+  ? 'For fun/effect ideas, check visual novelty + shareability + decompression clarity.'
+  : 'Check overlap risk with existing industry software patterns/workflows.'}
+3) Analyze audience clarity (${isFunMode
+  ? 'is decompression moment clear and understandable?'
+  : 'persona specificity + pain-point sharpness + willingness to adopt'}).
 4) Return a decision for each idea: pass or reject.
 
 Reject guidance:
 - reject if marketOverlapScore >= ${strictness}
-- reject if industrySoftwareOverlapScore >= ${strictness}
-- reject if audienceClarityScore < 0.45
+${isFunMode
+  ? '- reject if visualNoveltyScore < 0.35\n- reject if shareabilityScore < 0.40\n- reject if audienceClarityScore < 0.30'
+  : `- reject if industrySoftwareOverlapScore >= ${strictness}\n- reject if audienceClarityScore < 0.45`}
 
 Past projects summary:
 ${manifestSummary}
@@ -84,6 +92,8 @@ Return ONLY valid JSON:
       "id": "idea id",
       "marketOverlapScore": 0.0,
       "industrySoftwareOverlapScore": 0.0,
+      "visualNoveltyScore": 0.0,
+      "shareabilityScore": 0.0,
       "audienceClarityScore": 0.0,
       "audienceSegments": ["..."],
       "decision": "pass or reject",
@@ -157,22 +167,25 @@ Return ONLY valid JSON:
     if (audit) {
       const marketOverlapScore = Number(audit.marketOverlapScore || 0);
       const industrySoftwareOverlapScore = Number(audit.industrySoftwareOverlapScore || 0);
+      const visualNoveltyScore = Number(audit.visualNoveltyScore || 0);
+      const shareabilityScore = Number(audit.shareabilityScore || 0);
       const audienceClarityScore = Number(audit.audienceClarityScore || 0);
       idea.marketAudit = {
         marketOverlapScore,
         industrySoftwareOverlapScore,
+        visualNoveltyScore,
+        shareabilityScore,
         audienceClarityScore,
         audienceSegments: Array.isArray(audit.audienceSegments) ? audit.audienceSegments : [],
         decision: String(audit.decision || '').toLowerCase() === 'reject' ? 'reject' : 'pass',
         reason: String(audit.reason || ''),
       };
 
-      if (
-        idea.marketAudit.decision === 'reject' ||
-        marketOverlapScore >= strictness ||
-        industrySoftwareOverlapScore >= strictness ||
-        audienceClarityScore < 0.45
-      ) {
+      const auditRejectedByScore = isFunMode
+        ? (marketOverlapScore >= strictness || visualNoveltyScore < 0.35 || shareabilityScore < 0.40 || audienceClarityScore < 0.30)
+        : (marketOverlapScore >= strictness || industrySoftwareOverlapScore >= strictness || audienceClarityScore < 0.45);
+
+      if (idea.marketAudit.decision === 'reject' || auditRejectedByScore) {
         rejected.push(idea);
         auditRejected += 1;
         continue;

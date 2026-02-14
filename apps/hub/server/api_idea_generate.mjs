@@ -108,8 +108,10 @@ export async function handleIdeaGenerate(req, res, { labRuntime, labRoot }){
   const categories = Array.isArray(input.categories) ? input.categories.join(', ') : 'General';
   const styles = Array.isArray(input.styles) ? input.styles.join(', ') : 'Tactile';
   const form = input.form || 'ui-template';
+  const generationMode = String(input.generationMode || process.env.DAILY_APP_LAB_GENERATION_MODE || 'practical').toLowerCase();
+  const isFunMode = generationMode === 'fun' || generationMode === 'effect' || generationMode === 'wildcard';
 
-  await eventLog.emit('idea_generate.start', { runId, count, want, strictness, categories, styles, form });
+  await eventLog.emit('idea_generate.start', { runId, count, want, strictness, categories, styles, form, generationMode });
 
   // Optional: refresh research
   const refreshResearch = input.refreshResearch === true;
@@ -138,7 +140,7 @@ export async function handleIdeaGenerate(req, res, { labRuntime, labRoot }){
   // Dynamic timeout: 180s base + 20s per extra idea beyond 6
   const llmTimeoutMs = Math.max(180000, 180000 + Math.max(0, generateCount - 6) * 20000);
 
-  const prompt = `You are a product planner for Daily App Lab.
+  let prompt = `You are a product planner for Daily App Lab.
 
 IMPORTANT: Output MUST be written in ${LANG}, except URLs.
 
@@ -225,6 +227,86 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
 }
 `; 
 
+  if (isFunMode) {
+    prompt = `You are a creative director for Daily App Lab's FOR-FUN track.
+
+IMPORTANT: Output MUST be written in ${LANG}, except URLs.
+
+Context:
+- Category focus: ${categories}
+- Visual/Interaction Style: ${styles}
+- Form: ${form}
+
+Goal:
+- Generate ${generateCount} NEW micro-app ideas (we will select top ${want} later).
+- Primary target = PURE STRESS-RELIEF VISUAL EXPERIENCE.
+- Style target = decompression / mesmerizing / tactile / playful.
+- Keep build scope realistic: React + Tailwind + Canvas/WebAudio/Web APIs within 60 minutes.
+- MUST include Auto-Demo on first load and a Replay button.
+
+CRITICAL — REVIEW-FIRST RULES (must pass downstream review):
+1) Market duplicate check: avoid direct clones of well-known products.
+2) Avoid explicit work/industry workflow framing.
+3) Each idea must define a concrete decompression use moment (e.g., waiting, commuting, short break, before sleep).
+4) Strictness: treat similarity >= ${strictness} as duplicate.
+
+FUN ROUTE REQUIREMENTS:
+- 100% ideas should be effect/game/wildcard style.
+- Prefer interaction motifs: swipe, drag-drop, pinch-zoom, shake, tap-counter, camera-feed, voice-input, canvas-draw.
+- Prioritize “3-second hook + 20-second playable demo”.
+- NO productivity/business/office/management/analysis tools.
+- NO role-specific work utilities (e.g., for PM, teacher, courier, shop owner).
+- Must be semantically different from ALL past projects.
+
+Decompression personas (broad):
+  - 想放松 30 秒的人
+  - 通勤路上想解压的人
+  - 睡前想看点舒服动画的人
+  - 刷短视频时想“停下来玩一下”的人
+
+Past projects (recent ${manifestEntries.length}):
+${manifestSummary}
+
+Research sources:
+${sourcesRaw}
+
+Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
+{
+  "generatedAt": "...",
+  "ideas": [
+    {
+      "id": "kebab-case-unique",
+      "title": "有记忆点的名字",
+      "ideaType": "effect|game|wildcard",
+      "hudScenario": "[普通用户] 在 [解压场景] 用它做 [互动动作]，得到 [放松/惊喜效果]",
+      "targetPersona": "普通解压用户（避免职业绑定）",
+      "marketGap": "Compared with existing market/industry software, what unique gap does this idea fill?",
+      "audienceInsight": {
+        "primaryAudience": "泛娱乐/解压受众",
+        "painPoint": "注意力疲劳、想短时放松",
+        "whyNow": "3秒可感知的爽点 + 容易分享"
+      },
+      "visualTheme": "professional|tech|nature|vibrant|creative|minimal",
+      "output": "用户可复制/导出/分享的具体产物",
+      "coreInteractions": ["...", "...", "..."],
+      "mockDataStrategy": "如何离线演示",
+      "demoStartState": "首屏自动演示状态描述",
+      "selfHealing": ["..."],
+      "keywords": ["..."],
+      "shortVideoPack": {
+        "shortTitle": "...",
+        "hook3s": "...",
+        "demoScript20s": ["...", "...", "...", "..."],
+        "hashtags": ["...", "..."]
+      },
+      "complexityBudget": {"minutes": 60, "screens": 2, "interactions": 3},
+      "sources": [{"title":"...","url":"..."}]
+    }
+  ]
+}
+`;
+  }
+
   // *** LLM call with auto-retry + robust JSON extraction ***
   const llmResult = await callWithRetry(
     async () => {
@@ -238,7 +320,7 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
       logDir: diagLogDir,
       runId,
       operationName: 'idea_generate',
-      requestMeta: { model, count: generateCount, categories, styles },
+      requestMeta: { model, count: generateCount, categories, styles, generationMode },
     }
   );
 
@@ -282,6 +364,7 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
     ideas: normalizedIdeas,
     lang: LANG,
     strictness,
+    generationMode,
     model,
     baseUrl,
     apiKey,
@@ -312,6 +395,7 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
     batchSimilarityRejected: review.stats.batchSimilarityRejected,
     audienceOverlapRejected: review.stats.audienceOverlapRejected,
     domainsUsed: review.stats.usedDomains,
+    generationMode,
     attempts: llmResult.attempts,
     model,
   });
