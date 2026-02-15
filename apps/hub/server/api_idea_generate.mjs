@@ -108,10 +108,17 @@ export async function handleIdeaGenerate(req, res, { labRuntime, labRoot }){
   const categories = Array.isArray(input.categories) ? input.categories.join(', ') : 'General';
   const styles = Array.isArray(input.styles) ? input.styles.join(', ') : 'Tactile';
   const form = input.form || 'ui-template';
-  const generationMode = String(input.generationMode || process.env.DAILY_APP_LAB_GENERATION_MODE || 'practical').toLowerCase();
-  const isFunMode = generationMode === 'fun' || generationMode === 'effect' || generationMode === 'wildcard';
+  const categoryList = Array.isArray(input.categories) ? input.categories.map(c => String(c).toLowerCase()) : [];
+  const styleList = Array.isArray(input.styles) ? input.styles.map(s => String(s).toLowerCase()) : [];
+  const tagList = Array.isArray(input.tags) ? input.tags.map(t => String(t).toLowerCase()) : [];
+  const isFunMode =
+    input.funMode === true ||
+    categoryList.includes('games') ||
+    tagList.includes('fun') ||
+    styleList.includes('gamified') ||
+    styleList.includes('physics');
 
-  await eventLog.emit('idea_generate.start', { runId, count, want, strictness, categories, styles, form, generationMode });
+  await eventLog.emit('idea_generate.start', { runId, count, want, strictness, categories, styles, form, isFunMode });
 
   // Optional: refresh research
   const refreshResearch = input.refreshResearch === true;
@@ -137,10 +144,43 @@ export async function handleIdeaGenerate(req, res, { labRuntime, labRoot }){
 
   // Generate 2x candidates for diversity selection
   const generateCount = Math.min(24, count * 2);
-  // Dynamic timeout: 180s base + 20s per extra idea beyond 6
-  const llmTimeoutMs = Math.max(180000, 180000 + Math.max(0, generateCount - 6) * 20000);
+  // Dynamic timeout: 60s base + 15s per extra idea beyond 6
+  const llmTimeoutMs = Math.max(60000, 60000 + Math.max(0, generateCount - 6) * 15000);
 
-  let prompt = `You are a product planner for Daily App Lab.
+  const audienceRuleBlock = isFunMode
+    ? `3. FUN MODE AUDIENCE RULE:
+  - Do NOT use职业/岗位/工种 as primary audience.
+  - Audience must be broad playful groups such as: 朋友聚会、通勤碎片时间、情侣互动、家庭亲子、社交分享玩家。
+  - Keep ideas fun-first, replayable, and socially shareable.`
+    : `3. USE AUDIENCE EXPLORATION STAGE OUTPUT (avoid hardcoded jobs):
+  - At least HALF of ideas must target NON-tech frontline personas discovered by research.
+  - Prioritized persona candidates from exploration:
+${audienceGuidance.personaText}`;
+
+  const workflowRuleBlock = isFunMode
+    ? `4. Use trend/gameplay patterns from exploration (NOT job workflow cloning):
+  - Prefer novelty in interaction loop, emotional payoff, and remix/share mechanics.
+  - Prioritized themes:
+${audienceGuidance.industryText}`
+    : `4. Use exploration-derived industries/workflows first:
+  - Prioritized industries:
+${audienceGuidance.industryText}
+  - Workflow/need patterns to transform into products:
+${audienceGuidance.workflowText}`;
+
+  const scenarioRule = isFunMode
+    ? '6. The "hudScenario" must describe a mass-user playful scene (e.g. "朋友聚会前5分钟", "等车时", "睡前放松"), not a job workflow.'
+    : '6. The "hudScenario" must name a SPECIFIC persona (e.g. "街边奶茶店老板", "装修工人", "考研学生"), not generic "用户".';
+
+  const targetPersonaHint = isFunMode
+    ? '大众化娱乐受众，如"朋友聚会玩家"、"通勤碎片时间用户"、"情侣互动用户"、"亲子共玩家庭"（禁止职业标签）'
+    : "具体行业+角色，如'街边早餐店老板'、'外卖骑手'、'幼儿园老师'";
+
+  const hudScenarioHint = isFunMode
+    ? '[大众娱乐场景如:朋友聚会/等车无聊/睡前放松] 用它来 [玩什么] 获得 [即时乐趣或分享结果]'
+    : '[具体人物如:奶茶店店员/工地监工/宝妈] 用它来 [做什么] 得到 [什么具体产出]';
+
+  const prompt = `You are a product planner for Daily App Lab.
 
 IMPORTANT: Output MUST be written in ${LANG}, except URLs.
 
@@ -163,17 +203,10 @@ Goal:
 CRITICAL — ANTI-REPETITION RULES (your output will be REJECTED if violated):
 1. BANNED TITLE WORDS: Do NOT use "模拟器", "模拟", "演练", "离线" in titles.
 2. BANNED PATTERNS: No "XX参数调节器", "XX手感实验室", "XX模拟器（离线）".
-3. USE AUDIENCE EXPLORATION STAGE OUTPUT (avoid hardcoded jobs):
-  - At least HALF of ideas must target NON-tech frontline personas discovered by research.
-  - Prioritized persona candidates from exploration:
-${audienceGuidance.personaText}
-4. Use exploration-derived industries/workflows first:
-  - Prioritized industries:
-${audienceGuidance.industryText}
-  - Workflow/need patterns to transform into products:
-${audienceGuidance.workflowText}
+${audienceRuleBlock}
+${workflowRuleBlock}
 5. Each idea must feel like a COMPLETE tiny product for a REAL person.
-6. The "hudScenario" must name a SPECIFIC persona (e.g. "街边奶茶店老板", "装修工人", "考研学生"), not generic "用户".
+${scenarioRule}
 
 - DIVERSITY REQUIREMENT:
   - Cover at least 5 DIFFERENT domains from: food-bev, construction, agriculture, beauty, logistics, retail, parenting, education, fitness, music, content-creation, finance, health, crafts, pet-care, real-estate, game, productivity, design, dev-tools, social.
@@ -205,8 +238,8 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
     {
       "id": "kebab-case-unique",
       "title": "简洁有趣的产品名（禁止用'模拟器/演练/离线'）",
-      "hudScenario": "[具体人物如:奶茶店店员/工地监工/宝妈] 用它来 [做什么] 得到 [什么具体产出]",
-      "targetPersona": "具体行业+角色，如'街边早餐店老板'、'外卖骑手'、'幼儿园老师'",
+      "hudScenario": "${hudScenarioHint}",
+      "targetPersona": "${targetPersonaHint}",
       "marketGap": "Compared with existing market/industry software, what unique gap does this idea fill?",
       "audienceInsight": {
         "primaryAudience": "具体受众",
@@ -227,86 +260,6 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
 }
 `; 
 
-  if (isFunMode) {
-    prompt = `You are a creative director for Daily App Lab's FOR-FUN track.
-
-IMPORTANT: Output MUST be written in ${LANG}, except URLs.
-
-Context:
-- Category focus: ${categories}
-- Visual/Interaction Style: ${styles}
-- Form: ${form}
-
-Goal:
-- Generate ${generateCount} NEW micro-app ideas (we will select top ${want} later).
-- Primary target = PURE STRESS-RELIEF VISUAL EXPERIENCE.
-- Style target = decompression / mesmerizing / tactile / playful.
-- Keep build scope realistic: React + Tailwind + Canvas/WebAudio/Web APIs within 60 minutes.
-- MUST include Auto-Demo on first load and a Replay button.
-
-CRITICAL — REVIEW-FIRST RULES (must pass downstream review):
-1) Market duplicate check: avoid direct clones of well-known products.
-2) Avoid explicit work/industry workflow framing.
-3) Each idea must define a concrete decompression use moment (e.g., waiting, commuting, short break, before sleep).
-4) Strictness: treat similarity >= ${strictness} as duplicate.
-
-FUN ROUTE REQUIREMENTS:
-- 100% ideas should be effect/game/wildcard style.
-- Prefer interaction motifs: swipe, drag-drop, pinch-zoom, shake, tap-counter, camera-feed, voice-input, canvas-draw.
-- Prioritize “3-second hook + 20-second playable demo”.
-- NO productivity/business/office/management/analysis tools.
-- NO role-specific work utilities (e.g., for PM, teacher, courier, shop owner).
-- Must be semantically different from ALL past projects.
-
-Decompression personas (broad):
-  - 想放松 30 秒的人
-  - 通勤路上想解压的人
-  - 睡前想看点舒服动画的人
-  - 刷短视频时想“停下来玩一下”的人
-
-Past projects (recent ${manifestEntries.length}):
-${manifestSummary}
-
-Research sources:
-${sourcesRaw}
-
-Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
-{
-  "generatedAt": "...",
-  "ideas": [
-    {
-      "id": "kebab-case-unique",
-      "title": "有记忆点的名字",
-      "ideaType": "effect|game|wildcard",
-      "hudScenario": "[普通用户] 在 [解压场景] 用它做 [互动动作]，得到 [放松/惊喜效果]",
-      "targetPersona": "普通解压用户（避免职业绑定）",
-      "marketGap": "Compared with existing market/industry software, what unique gap does this idea fill?",
-      "audienceInsight": {
-        "primaryAudience": "泛娱乐/解压受众",
-        "painPoint": "注意力疲劳、想短时放松",
-        "whyNow": "3秒可感知的爽点 + 容易分享"
-      },
-      "visualTheme": "professional|tech|nature|vibrant|creative|minimal",
-      "output": "用户可复制/导出/分享的具体产物",
-      "coreInteractions": ["...", "...", "..."],
-      "mockDataStrategy": "如何离线演示",
-      "demoStartState": "首屏自动演示状态描述",
-      "selfHealing": ["..."],
-      "keywords": ["..."],
-      "shortVideoPack": {
-        "shortTitle": "...",
-        "hook3s": "...",
-        "demoScript20s": ["...", "...", "...", "..."],
-        "hashtags": ["...", "..."]
-      },
-      "complexityBudget": {"minutes": 60, "screens": 2, "interactions": 3},
-      "sources": [{"title":"...","url":"..."}]
-    }
-  ]
-}
-`;
-  }
-
   // *** LLM call with auto-retry + robust JSON extraction ***
   const llmResult = await callWithRetry(
     async () => {
@@ -320,7 +273,7 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
       logDir: diagLogDir,
       runId,
       operationName: 'idea_generate',
-      requestMeta: { model, count: generateCount, categories, styles, generationMode },
+      requestMeta: { model, count: generateCount, categories, styles },
     }
   );
 
@@ -364,7 +317,7 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
     ideas: normalizedIdeas,
     lang: LANG,
     strictness,
-    generationMode,
+    generationMode: isFunMode ? 'fun' : 'practical',
     model,
     baseUrl,
     apiKey,
@@ -394,8 +347,8 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
     auditRejected: review.stats.auditRejected,
     batchSimilarityRejected: review.stats.batchSimilarityRejected,
     audienceOverlapRejected: review.stats.audienceOverlapRejected,
+    funOccupationRejected: review.stats.funOccupationRejected,
     domainsUsed: review.stats.usedDomains,
-    generationMode,
     attempts: llmResult.attempts,
     model,
   });

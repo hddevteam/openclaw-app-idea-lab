@@ -87,8 +87,9 @@ fi
 
 # refill backlog if low — use V2 Fun Pipeline (planner_research.mjs)
 if [ -f "$PROJECT_ROOT/runtime/data/idea_backlog.json" ]; then
-  # Simple grep for status:"new"
-  NEW_COUNT=$(grep -c '"status": "new"' "$PROJECT_ROOT/runtime/data/idea_backlog.json" || echo 0)
+  # Count status:"new" safely (avoid grep -c + || echo producing "0\n0")
+  NEW_COUNT=$(grep -o '"status": "new"' "$PROJECT_ROOT/runtime/data/idea_backlog.json" 2>/dev/null | wc -l | tr -d ' ')
+  NEW_COUNT=${NEW_COUNT:-0}
   log "backlog_new_status_count=$NEW_COUNT"
   if [ "$NEW_COUNT" -lt 20 ]; then
     log "action=refill_backlog_via_fun_pipeline"

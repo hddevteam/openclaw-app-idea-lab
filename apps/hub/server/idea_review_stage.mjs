@@ -45,6 +45,7 @@ export async function runIdeaReviewStage({
   eventLog,
 }) {
   const isFunMode = ['fun', 'effect', 'wildcard'].includes(String(generationMode || '').toLowerCase());
+  const occupationGuard = /(店主|老板|店员|工人|教师|老师|骑手|医生|护士|摄影师|厨师|工程师|运营|销售|客服|会计|律师|主播|博主|师傅|助理|分拣工|铺贴|幼儿园老师|美容师)/;
 
   const auditPrompt = `You are a strict product strategy auditor.
 
@@ -137,6 +138,7 @@ Return ONLY valid JSON:
   let auditRejected = 0;
   let batchSimilarityRejected = 0;
   let audienceOverlapRejected = 0;
+  let funOccupationRejected = 0;
   const acceptedVectors = [];
   const acceptedAudienceProfiles = [];
   const usedDomains = new Set();
@@ -208,6 +210,10 @@ Return ONLY valid JSON:
     if (best.score >= strictness) {
       idea.filterReason = 'history_similarity';
       rejected.push(idea);
+    } else if (isFunMode && occupationGuard.test(`${idea.targetPersona || ''} ${idea.hudScenario || ''}`)) {
+      idea.filterReason = 'fun_occupation_guard';
+      rejected.push(idea);
+      funOccupationRejected += 1;
     } else if (maxBatchSimilarity >= batchSimilarityThreshold) {
       idea.filterReason = 'batch_similarity';
       idea.batchSimilarity = Number(maxBatchSimilarity.toFixed(3));
@@ -234,6 +240,7 @@ Return ONLY valid JSON:
       auditRejected,
       batchSimilarityRejected,
       audienceOverlapRejected,
+      funOccupationRejected,
       usedDomains: [...usedDomains],
       usedInteractions: [...usedInteractions],
     },
