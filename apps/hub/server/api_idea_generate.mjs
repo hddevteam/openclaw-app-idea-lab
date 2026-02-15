@@ -180,6 +180,10 @@ ${audienceGuidance.workflowText}`;
     ? '[大众娱乐场景如:朋友聚会/等车无聊/睡前放松] 用它来 [玩什么] 获得 [即时乐趣或分享结果]'
     : '[具体人物如:奶茶店店员/工地监工/宝妈] 用它来 [做什么] 得到 [什么具体产出]';
 
+  const visualThemeHint = isFunMode
+    ? 'Choose ONE preset: vibrant (bright, energetic), creative (deep purple, magic), tech (slate, cyber, data)'
+    : 'Choose ONE preset: professional (clean, biz), tech (slate, cyber, data), nature (sage, organic), vibrant (bright, energetic), creative (deep purple, magic), minimal (monochrome, zen)';
+
   const prompt = `You are a product planner for Daily App Lab.
 
 IMPORTANT: Output MUST be written in ${LANG}, except URLs.
@@ -246,7 +250,7 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
         "painPoint": "该受众的具体痛点",
         "whyNow": "为什么现在值得做，为什么他们会优先用"
       },
-      "visualTheme": "Choose ONE preset: professional (clean, biz), tech (slate, cyber, data), nature (sage, organic), vibrant (bright, energetic), creative (deep purple, magic), minimal (monochrome, zen)",
+      "visualTheme": "${visualThemeHint}",
       "output": "Concrete output users can copy/export/share",
       "coreInteractions": ["Swipe to...", "Drag to...", "Pinch to..."],
       "mockDataStrategy": "How to fake the data? (e.g. 'Generate 10 random items', 'Pre-load JSON')",

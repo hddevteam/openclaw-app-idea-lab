@@ -101,6 +101,10 @@ Each daily project must clearly state at least one real-world application scenar
 - **HUD Scenario**: One concise sentence visible in the app's header or info panel
   - Format: "[User persona] uses this to [action/decision/fun moment] and gets [output/satisfaction]"
   - Example: "The Bored User uses this to watch satisfying fluid patterns and gets stress relief"
+- **Unified HUD + Controls**:
+  - Prefer one **unified top shell** (single bar/card) that combines scenario HUD and key controls.
+  - Avoid two detached floating panels (one HUD + one control console) competing for viewport space.
+  - Advanced controls/metrics must be collapsible and default to collapsed.
 - **README.md**: Include a "Use Case" section with:
   - Problem statement (2-3 sentences)
   - How this tool solves it
@@ -234,6 +238,7 @@ When the project is a visual effect, digital toy, or game, **visual impact is th
 - Implement a proper render loop with `requestAnimationFrame`
 - Separate the render engine into its own module (e.g., `src/engine.js` or `src/particles.js`)
 - Use React only for the control panel, HUD, and UI chrome
+- HUD and controls should be integrated in a single top container when feasible; do not default to a detached right-side console card
 
 ### Visual Techniques (use 2+ per project)
 - **Particle Systems**: 100-500 particles with physics (gravity, bounce, friction, velocity trails)

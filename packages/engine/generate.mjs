@@ -61,6 +61,36 @@ function classifyIdeaTypeFromText(title, scenario, keywords) {
   return 'wildcard';
 }
 
+function isFunIdea(idea, ideaType, scenario = '') {
+  if (!idea) return false;
+  if (String(idea.generationMode || '').toLowerCase() === 'fun') return true;
+  if (idea.shortVideoPack && typeof idea.shortVideoPack === 'object') return true;
+
+  const tags = [
+    ...(Array.isArray(idea.keywords) ? idea.keywords : []),
+    ...(Array.isArray(idea.tags) ? idea.tags : []),
+    ...(Array.isArray(idea.categories) ? idea.categories : []),
+    String(idea.style || ''),
+    String(idea.mode || ''),
+    String(ideaType || ''),
+    String(scenario || ''),
+    String(idea.title || ''),
+  ].join(' ').toLowerCase();
+
+  return /(fun|趣味|好玩|娱乐|游戏|特效|解压|创意|viral|meme|toy|visual)/.test(tags);
+}
+
+function pickFunPreset({ preferred, ideaType, title = '', scenario = '' }) {
+  const p = String(preferred || '').toLowerCase();
+  // Keep explicitly fun-friendly presets as-is
+  if (['vibrant', 'creative', 'tech'].includes(p)) return p;
+
+  const text = `${title} ${scenario}`.toLowerCase();
+  if (ideaType === 'game') return 'vibrant';
+  if (ideaType === 'effect') return /音乐|audio|rhythm|beat|声|节拍/.test(text) ? 'vibrant' : 'creative';
+  return 'creative';
+}
+
 const nowTag = () => {
   const d = new Date();
   const yyyy = d.getFullYear();
@@ -105,6 +135,35 @@ async function ensureViteProject(dir, logFile) {
     // (We intentionally do NOT use this as a fallback for Aider failures.)
     await run('npm', ['create', 'vite@latest', '.', '--', '--template', 'react'], { cwd: dir, logFile });
   }
+
+  // Self-heal incomplete package scripts produced by model output
+  try {
+    const raw = await fs.readFile(pkg, 'utf8');
+    const parsed = JSON.parse(raw);
+    parsed.scripts = parsed.scripts || {};
+
+    let changed = false;
+    if (!parsed.scripts.dev) {
+      parsed.scripts.dev = 'vite';
+      changed = true;
+    }
+    if (!parsed.scripts.build) {
+      parsed.scripts.build = 'vite build';
+      changed = true;
+    }
+    if (!parsed.scripts.preview) {
+      parsed.scripts.preview = 'vite preview';
+      changed = true;
+    }
+
+    if (changed) {
+      await fs.writeFile(pkg, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
+      await fs.appendFile(logFile, 'Self-heal: patched package.json scripts (dev/build/preview).\n').catch(()=>{});
+    }
+  } catch (e) {
+    await fs.appendFile(logFile, `Self-heal skipped: unable to patch package.json scripts (${e?.message || e}).\n`).catch(()=>{});
+  }
+
   await run('npm', ['install'], { cwd: dir, logFile });
 }
 
@@ -147,23 +206,31 @@ async function main() {
   const scenario = idea?.scenario || idea?.hudScenario || idea?.desc || idea?.description || '';
   const ideaId = idea?.id;
 
+  // --- Idea Type Detection ---
+  // Detect idea type for prompt customization (effect / game / wildcard)
+  const ideaType = idea?.ideaType || classifyIdeaTypeFromText(title, scenario, idea?.keywords);
+  const isVisualApp = ideaType === 'effect' || ideaType === 'game';
+  const isFunMode = isFunIdea(idea, ideaType, scenario);
+
   // Generate and save theme based on agent preference or semantics
-  const presetId = idea?.visualTheme || guessPreset(title, scenario);
+  const requestedPreset = idea?.visualTheme || guessPreset(title, scenario);
+  const presetId = isFunMode
+    ? pickFunPreset({ preferred: requestedPreset, ideaType, title, scenario })
+    : requestedPreset;
   const theme = generateTheme(outId, presetId);
   await fs.writeFile(path.join(outDir, 'theme.json'), JSON.stringify(theme, null, 2));
 
   const logFile = path.join(LOGS, `${outId}-generate.log`);
-  await fs.appendFile(logFile, `Selected Theme Preset: ${presetId} (from ${idea?.visualTheme ? 'Agent' : 'Heuristic'})\n`).catch(()=>{});
+  await fs.appendFile(
+    logFile,
+    `Selected Theme Preset: ${presetId} (requested: ${requestedPreset}, source: ${idea?.visualTheme ? 'Agent' : 'Heuristic'})\n`
+  ).catch(()=>{});
 
   if (idea) {
     await fs.appendFile(logFile, `Auto-loaded idea from queue: ${title}\n`).catch(()=>{});
   }
 
-  // --- Idea Type Detection ---
-  // Detect idea type for prompt customization (effect / game / wildcard)
-  const ideaType = idea?.ideaType || classifyIdeaTypeFromText(title, scenario, idea?.keywords);
-  const isVisualApp = ideaType === 'effect' || ideaType === 'game';
-  await fs.appendFile(logFile, `Idea Type: ${ideaType} (isVisualApp: ${isVisualApp})\n`).catch(()=>{});
+  await fs.appendFile(logFile, `Idea Type: ${ideaType} (isVisualApp: ${isVisualApp}, isFunMode: ${isFunMode})\n`).catch(()=>{});
 
   // Stability logic: Fixed tech stack to reduce build failures and ensure reliable output
   const chosenStyling = 'Tailwind CSS (standard v3 via PostCSS)';
@@ -184,7 +251,9 @@ async function main() {
       `\nMandatory Technical Standards:`,
       `- Read and strictly follow ALL standards in DAILY_SPEC.md.`,
       `- Tech stack: ${chosenUI} + ${chosenStyling}.`,
-      `- CRITICAL THEME: Use the palette defined in 'theme.json'. Map these to CSS variables in your index.css:`,
+      isFunMode
+        ? `- THEME BASELINE (FUN MODE): Use the palette in 'theme.json' as a creative seed, and map core tokens to CSS variables in index.css. You MAY extend with extra accent/gradient/neon tokens for stronger visual identity.`
+        : `- CRITICAL THEME: Use the palette defined in 'theme.json'. Map these to CSS variables in your index.css:`,
       ...themeVars,
     ];
 
@@ -192,6 +261,11 @@ async function main() {
     const visualPrompt = [
       `- CRITICAL VISUAL IMPACT: This is a VISUAL EXPERIENCE app. The #1 priority is creating a stunning, "can't stop watching" visual effect that makes users say "Wow!" and want to share/record their screen.`,
       `- RENDERING ENGINE: You MUST use <canvas> (Canvas 2D or WebGL) as the PRIMARY rendering surface for the core visual effect. Tailwind CSS is only for the minimal surrounding UI (controls, buttons). The canvas should occupy at least 70% of the viewport.`,
+      `- UNIFIED HUD RULE (MANDATORY): Merge the scenario HUD and control console into ONE unified top container (single card/rail). Do NOT render them as two separate floating panels.`,
+      `- INSIDE THE UNIFIED CONTAINER: keep the top row for title/actions (Replay/Save/Help), and place controls/metrics in collapsible sections (Accordion/Drawer/Tabs) within the same container.`,
+      `- HUD BUDGET (MANDATORY): Do NOT create a large persistent "console/control panel" that occupies core viewport space. Any controls must stay lightweight and compact.`,
+      `- PANEL BEHAVIOR (MANDATORY): If advanced controls are needed, they MUST be collapsible/drawer-style and DEFAULT COLLAPSED on first load.`,
+      `- DEBUG UX RULE: Do NOT render developer debug logs/metrics as a permanent on-screen console. Debug info should be hidden behind an explicit "高级/调试" toggle and off by default.`,
       `- VISUAL TECHNIQUES — use at least 2 of these:`,
       `  • Particle systems (100-500 particles with physics: gravity, bounce, friction, trails)`,
       `  • Smooth gradient animations (radial/conic gradients, color cycling, aurora effects)`,
@@ -212,6 +286,19 @@ async function main() {
       `  - REPLAY BUTTON: You MUST include a distinct "Replay Demo" or "Watch Showcase" button in the UI to allow triggering this sequence manually.`,
       `  - VISUAL STYLE: Use local pulsating highlights and element scaling/glow effects to guide the user's eye. Do NOT use full-screen dimming masks or overlays that block the UI; the interface must remain crystal clear and visible throughout the demo.`,
       `- CRITICAL STYLE: You MUST provide 'tailwind.config.js' and 'postcss.config.js'. Use refined, modern UI styling (Subtle shadows, purposeful spacing, and clean typography). Avoid overused generic "AI-style" neon gradients or heavy glassmorphism unless it strictly fits the persona. All primary UI elements (buttons, highlights, focus rings) must use the generated theme variables.`,
+      `- HEADER/CONTROL MERGE: Prefer a single unified top bar/card that combines scenario HUD + key controls. Avoid separate detached control cards unless absolutely necessary.`,
+      `- LAYOUT GUARDRAIL: Avoid bulky dashboard-like sidebars or bottom consoles that squeeze the main experience. Keep utility panels compact/collapsible.`,
+    ];
+
+    // Fun-mode creative freedom (applies to all fun ideas, including non-effect/wildcard)
+    const funCreativePrompt = [
+      `- FUN MODE CREATIVE FREEDOM: Reduce unnecessary visual constraints and prioritize a bold, modern, experimental look while keeping accessibility and performance sane.`,
+      `- COLOR FREEDOM: You may push saturation/contrast, use neon accents, duotone/complementary palettes, animated gradients, and color-mix/oklab. Keep text readable (WCAG-aware contrast for core text).`,
+      `- EFFECT FREEDOM: Prefer expressive micro-interactions and visual effects (glow, blur, blend modes, grain/noise, chromatic shift, elastic transitions, motion trails). Avoid static/flat enterprise styling.`,
+      `- LAYOUT FREEDOM: You may use asymmetric compositions, layered floating panels, bento cards, radial or split layouts. Do NOT over-constrain to conservative dashboards unless scenario explicitly needs it.`,
+      `- MODERN POLISH: Add tasteful motion choreography (stagger, spring, parallax depth) and a memorable hero state on first paint.`,
+      `- GUARDRAILS: Keep interactive controls usable on mobile; respect reduced-motion preference for heavy animation.`,
+      `- FUN LAYOUT FOCUS: Prioritize the play surface/canvas. Keep control UI as compact floating chips, mini-toolbar, or slide-out panel (default hidden).`,
     ];
 
     // Game-specific additions
@@ -227,6 +314,12 @@ async function main() {
       `- Language: Use ${LANG} for ALL UI and content.`,
       `- No external APIs. Use a "SimulationEngine" for all data.`,
       `- Ensure 'npm run build -- --base ./' works.` + (scenario ? `\n- CRITICAL: Your README.md MUST include a section '## Scenario' containing exactly the scenario text provided above.` : ''),
+      `- BUILD CONTRACT (MANDATORY): You MUST output a valid standalone 'package.json' in the project root with scripts: "dev": "vite", "build": "vite build", "preview": "vite preview".`,
+      `- PROJECT CONTRACT (MANDATORY): Include Vite-compatible project structure and required config files for Tailwind/PostCSS when Tailwind is used. Do NOT output monorepo/workspace-only package.json.` ,
+      `- UI CONTRACT (MANDATORY): The main experience area must remain unobstructed. Do NOT output a permanently expanded debug/console panel as part of the default viewport.`,
+      `- STRUCTURE CONTRACT (MANDATORY): HUD info and runtime controls should be integrated into one unified shell component, not split into separate floating HUD and console components.`,
+      `- NUMERIC CONTRACT (MANDATORY): Always wrap canvas and SVG geometry values in 'Number.isFinite()' checks or ensure defaults (via short-circuiting). Avoid passing 'NaN', 'undefined', or 'null' to 'createRadialGradient', 'arc', or 'moveTo'. Handle missing coordinates in demo/simulation scripts by falling back to the previous known position.`,
+      `- PERFORMANCE CONTRACT (MANDATORY): For canvas-based visual apps, AVOID using 'ctx.filter' inside the animation loop (extremely slow). Prefer batching drawing operations (e.g. group by color). Use 'fillRect' or 'strokeRect' instead of 'arc'/'beginPath' for high-count particles (>100) to maintain 60FPS.`,
       `\nOutput instructions:`,
       `- Just output the code. No explanations.`,
       isVisualApp
@@ -250,7 +343,12 @@ async function main() {
       typeSpecific = standardPrompt;
     }
 
-    const msg = [...basePrompt, ...typeSpecific, ...tailPrompt].filter(Boolean).join('\n');
+    const msg = [
+      ...basePrompt,
+      ...(isFunMode ? funCreativePrompt : []),
+      ...typeSpecific,
+      ...tailPrompt,
+    ].filter(Boolean).join('\n');
 
   // Load Azure config
   const az = await getAzureConfig();

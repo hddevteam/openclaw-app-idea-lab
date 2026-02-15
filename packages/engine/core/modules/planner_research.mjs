@@ -111,6 +111,7 @@ function attachIdeaEnhancements(idea, scoreCard) {
 
   return {
     ...idea,
+    generationMode: 'fun',
     ideaType: type,
     structureFingerprint: fingerprint,
     motif,
