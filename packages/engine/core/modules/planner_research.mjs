@@ -355,12 +355,13 @@ async function v2IdeatePhase(researchContext, planMeta, providers, ctx) {
   7. Also consider: physics-based draggable toys, generative art, soundboards, SVG filters, 3D CSS effects.
   8. Each idea must feel like a "Wow" experience.
   9. The hudScenario must describe the "Fun Moment" or "Satisfying Interaction".
+  10. DO NOT add leading labels or prefixes inside hudScenario (e.g. "详细描述：", "Scenario:", "场景：").
 
   Return JSON ONLY:
   [
     {
       "title": "...",
-      "hudScenario": "详细描述：[谁] 使用它来 [做什么] 并得到 [什么结果]",
+      "hudScenario": "[谁] 使用它来 [做什么] 并得到 [什么结果]",
       "output": "Copyable/Exportable result",
       "coreInteractions": ["描述性步骤1", "描述性步骤2", "描述性步骤3"],
       "selfHealing": ["增强鲁棒性方案1", "方案2", "方案3"],

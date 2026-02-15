@@ -30,6 +30,14 @@ export function normalizeIdea(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const idea = { ...raw };
 
+  const stripScenarioPrefix = (text) => {
+    let s = String(text || '').trim();
+    // strip repeated label-style prefixes, e.g. "详细描述：", "Scenario:", "场景："
+    const prefixRe = /^(?:\s*(?:详细描述|描述|场景|scenario)\s*[：:]\s*)+/i;
+    s = s.replace(prefixRe, '').trim();
+    return s;
+  };
+
   // id – kebab-case string
   if (!idea.id) idea.id = `idea_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   idea.id = String(idea.id);
@@ -38,7 +46,7 @@ export function normalizeIdea(raw) {
   idea.title = String(idea.title || idea.name || '').trim() || 'Untitled';
 
   // scenario / description unify
-  idea.hudScenario = String(idea.hudScenario || idea.scenario || idea.desc || idea.description || '').trim();
+  idea.hudScenario = stripScenarioPrefix(idea.hudScenario || idea.scenario || idea.desc || idea.description || '');
 
   // status
   idea.status = normalizeStatus(idea.status);
