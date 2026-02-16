@@ -81,3 +81,44 @@ test('buildStageArtifactDoc: should throw on invalid payload', () => {
     });
   }, /Invalid stage artifact/);
 });
+
+test('validateStageArtifactPayload: visual-review payload requires sequence', () => {
+  const errors = validateStageArtifactPayload({
+    stage: 'visual-review',
+    sequence: 4,
+    payload: {
+      runId: 'run_5',
+      outId: '2026-02-16-extra-1004',
+      ideaId: 'idea_visual',
+      title: 'Visual review test',
+      stage: 'visual-review',
+      mode: 'sequential',
+      status: 'success',
+      params: { enabled: true, port: 4173 },
+    },
+  });
+
+  assert.ok(errors.includes('stage payload.sequence must be a non-negative integer'));
+});
+
+test('buildStageArtifactDoc: visual-review payload with sequence should pass', () => {
+  const doc = buildStageArtifactDoc({
+    stage: 'visual-review',
+    sequence: 4,
+    payload: {
+      runId: 'run_6',
+      outId: '2026-02-16-extra-1005',
+      ideaId: 'idea_visual_ok',
+      title: 'Visual review pass',
+      stage: 'visual-review',
+      sequence: 4,
+      mode: 'sequential',
+      status: 'success',
+      params: { enabled: true, port: 4173 },
+      endedAt: new Date().toISOString(),
+    },
+  });
+
+  assert.equal(doc.artifactType, 'visual-review');
+  assert.equal(doc.sequence, 4);
+});

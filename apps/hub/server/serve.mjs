@@ -71,11 +71,77 @@ const server = http.createServer(async (req, res) => {
     try{
       const p = path.join(LAB_RUNTIME, 'data', 'build_status.json');
       const raw = await (await import('node:fs/promises')).readFile(p, 'utf8');
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+        'Pragma': 'no-cache',
+        'Expires': '0',
+      });
       res.end(raw);
     }catch(_e){
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+        'Pragma': 'no-cache',
+        'Expires': '0',
+      });
       res.end(JSON.stringify({ status: 'idle' }));
+    }
+    return;
+  }
+
+  if(url.pathname === '/api/stage-artifacts' && req.method === 'GET'){
+    try{
+      const fsp = await import('node:fs/promises');
+      const requestedId = url.searchParams.get('id');
+      let outId = requestedId;
+
+      if(!outId){
+        try{
+          const p = path.join(LAB_RUNTIME, 'data', 'build_status.json');
+          const raw = await fsp.readFile(p, 'utf8');
+          const s = JSON.parse(raw || '{}');
+          outId = s?.outId || s?.lastId || null;
+        }catch(_e){
+          outId = null;
+        }
+      }
+
+      if(!outId){
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok:true, outId: null, artifacts: [] }));
+        return;
+      }
+
+      const dir = path.join(LAB_OUTPUTS, outId, 'stage-artifacts');
+      let names = [];
+      try{
+        names = (await fsp.readdir(dir)).filter((n) => n.endsWith('.json')).sort();
+      }catch(_e){
+        names = [];
+      }
+
+      const artifacts = [];
+      for(const name of names){
+        try{
+          const raw = await fsp.readFile(path.join(dir, name), 'utf8');
+          const json = JSON.parse(raw || '{}');
+          artifacts.push({ file: name, ...json });
+        }catch(_e){
+          artifacts.push({ file: name, parseError: true });
+        }
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+        'Pragma': 'no-cache',
+        'Expires': '0',
+      });
+      res.end(JSON.stringify({ ok:true, outId, artifacts }));
+    }catch(e){
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok:false, error: String(e?.message||e) }));
     }
     return;
   }

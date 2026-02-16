@@ -14,12 +14,45 @@ export interface BuildStatus {
   progress?: number;
   title?: string;
   error?: string;
+  outId?: string;
+  lastId?: string;
+  updatedAt?: string;
 }
 
 export async function fetchBuildStatus(): Promise<BuildStatus> {
-  const r = await fetch('/api/build-status');
+  const r = await fetch('/api/build-status', {
+    cache: 'no-store',
+    headers: { 'Cache-Control': 'no-cache' },
+  });
   if (!r.ok) return { status: 'idle' };
   return (await r.json()) as BuildStatus;
+}
+
+export interface StageArtifact {
+  file: string;
+  schemaVersion?: string;
+  artifactType?: string;
+  stage?: string;
+  sequence?: number;
+  status?: string;
+  role?: string;
+  startedAt?: string;
+  endedAt?: string;
+  parseError?: boolean;
+}
+
+export async function fetchStageArtifacts(id?: string): Promise<{ outId: string | null; artifacts: StageArtifact[] }> {
+  const q = id ? `?id=${encodeURIComponent(id)}` : '';
+  const r = await fetch(`/api/stage-artifacts${q}`, {
+    cache: 'no-store',
+    headers: { 'Cache-Control': 'no-cache' },
+  });
+  if (!r.ok) return { outId: null, artifacts: [] };
+  const j = await r.json();
+  return {
+    outId: j?.outId || null,
+    artifacts: Array.isArray(j?.artifacts) ? (j.artifacts as StageArtifact[]) : [],
+  };
 }
 
 export async function fetchFeedback(date: string): Promise<Feedback | null> {

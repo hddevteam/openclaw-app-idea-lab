@@ -54,6 +54,8 @@ const LANG = process.env.DAILY_APP_LAB_LANG || 'zh-CN';
 const REVIEW_PORT = Number(process.env.DAILY_APP_LAB_PLAYWRIGHT_PORT || 4173);
 const PLAYWRIGHT_REVIEW_ENABLED = String(process.env.DAILY_APP_LAB_PLAYWRIGHT_REVIEW || '').toLowerCase() === '1';
 const PLAYWRIGHT_REVIEW_VIDEO_ENABLED = String(process.env.DAILY_APP_LAB_PLAYWRIGHT_VIDEO || '').toLowerCase() === '1';
+const BUILD_PROMPT_MODE = String(process.env.DAILY_APP_LAB_BUILD_PROMPT_MODE || 'lite').toLowerCase();
+const BUILD_STAGE_TIMEOUT_MS = Math.max(60_000, Number(process.env.DAILY_APP_LAB_BUILD_STAGE_TIMEOUT_MS || 30 * 60 * 1000));
 
 const STAGE_VALUES = /** @type {const} */ (['spec', 'build', 'review']);
 const STAGE_ARTIFACT_DIR = 'stage-artifacts';
@@ -130,23 +132,137 @@ async function exists(p) {
   try { await fs.access(p); return true; } catch { return false; }
 }
 
-function run(cmd, args, { cwd, logFile, env = {} } = {}) {
+async function collectFilesRecursively(dir) {
+  const files = [];
+  if (!(await exists(dir))) return files;
+  const stack = [dir];
+  while (stack.length) {
+    const cur = stack.pop();
+    const entries = await fs.readdir(cur, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(cur, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile()) files.push(full);
+    }
+  }
+  return files;
+}
+
+async function removeEmptyDirsRecursively(dir) {
+  if (!(await exists(dir))) return;
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const sub = path.join(dir, entry.name);
+    await removeEmptyDirsRecursively(sub);
+  }
+  const remaining = await fs.readdir(dir, { withFileTypes: true });
+  if (remaining.length === 0) {
+    await fs.rmdir(dir).catch(() => {});
+  }
+}
+
+async function cleanupLeakedRootFiles({ rootDir, outDir, logFile }) {
+  const removed = [];
+  const root = path.resolve(rootDir);
+  const out = path.resolve(outDir);
+
+  const tryRemoveIfZeroByte = async (target) => {
+    const abs = path.resolve(target);
+    if (!abs.startsWith(root + path.sep)) return;
+    if (abs.startsWith(out + path.sep) || abs === out) return;
+    if (!(await exists(abs))) return;
+    try {
+      const st = await fs.stat(abs);
+      if (!st.isFile() || st.size !== 0) return;
+      await fs.unlink(abs);
+      removed.push(path.relative(root, abs));
+    } catch {
+      // ignore cleanup errors
+    }
+  };
+
+  for (const rel of ['index.html', 'vite.config.ts', 'manifest.json', 'theme.json']) {
+    await tryRemoveIfZeroByte(path.join(root, rel));
+  }
+
+  const leakedSrcRoot = path.join(root, 'src');
+  if (await exists(leakedSrcRoot)) {
+    const files = await collectFilesRecursively(leakedSrcRoot);
+    for (const f of files) {
+      await tryRemoveIfZeroByte(f);
+    }
+    await removeEmptyDirsRecursively(leakedSrcRoot);
+  }
+
+  if (removed.length > 0) {
+    await fs.appendFile(
+      logFile,
+      `PATH_SAFETY_CLEANUP: removed ${removed.length} leaked zero-byte file(s) outside output dir:\n${removed.join('\n')}\n`
+    ).catch(() => {});
+  }
+
+  return removed;
+}
+
+function run(cmd, args, { cwd, logFile, env = {}, timeoutMs = 0 } = {}) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const childEnv = { ...process.env, ...env, INIT_CWD: cwd };
+    // Avoid npm workspace env leakage from parent process, otherwise npm may
+    // execute commands in monorepo workspace (@openclaw/engine) instead of cwd.
+    const workspaceEnvKeys = [
+      'npm_config_workspace',
+      'npm_config_workspaces',
+      'npm_config_prefix',
+      'NPM_CONFIG_WORKSPACE',
+      'NPM_CONFIG_WORKSPACES',
+      'NPM_CONFIG_PREFIX',
+      'NPM_WORKSPACE',
+    ];
+    for (const key of workspaceEnvKeys) {
+      delete childEnv[key];
+    }
+
     const child = spawn(cmd, args, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       // Important: run without inheriting the monorepo root, otherwise npm may
       // treat this as a workspace command and run in @openclaw/engine instead of
       // the generated project directory.
-      env: { ...process.env, ...env, INIT_CWD: cwd }
+      env: childEnv
     });
+    let timer = null;
+    if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        const timeoutErr = Object.assign(
+          new Error(`${cmd} ${args.join(' ')} timed out after ${timeoutMs}ms`),
+          { code: 'ETIMEDOUT', out: '', err: '' }
+        );
+        settled = true;
+        try { child.kill('SIGTERM'); } catch { /* ignore */ }
+        setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        }, 1200);
+        reject(timeoutErr);
+      }, timeoutMs);
+    }
     const append = (buf) => { if (logFile) fs.appendFile(logFile, buf).catch(()=>{}); };
     let out = '';
     let err = '';
     child.stdout.on('data', (b) => { out += b.toString('utf8'); append(b); });
     child.stderr.on('data', (b) => { err += b.toString('utf8'); append(b); });
-    child.on('error', reject);
+    child.on('error', (e) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      reject(e);
+    });
     child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
       if (code === 0) resolve({ out, err, code });
       else reject(Object.assign(new Error(`${cmd} ${args.join(' ')} exited ${code}`), { code, out, err }));
     });
@@ -216,10 +332,23 @@ async function runPlaywrightReview({ outDir, outId, logFile, eventLog, runId, id
   await fs.mkdir(reviewDir, { recursive: true });
   const previewUrl = `http://127.0.0.1:${REVIEW_PORT}`;
 
+  const previewEnv = { ...process.env, INIT_CWD: outDir };
+  for (const key of [
+    'npm_config_workspace',
+    'npm_config_workspaces',
+    'npm_config_prefix',
+    'NPM_CONFIG_WORKSPACE',
+    'NPM_CONFIG_WORKSPACES',
+    'NPM_CONFIG_PREFIX',
+    'NPM_WORKSPACE',
+  ]) {
+    delete previewEnv[key];
+  }
+
   const preview = spawn('npm', ['run', 'preview', '--', '--host', '127.0.0.1', '--port', String(REVIEW_PORT)], {
     cwd: outDir,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, INIT_CWD: outDir }
+    env: previewEnv
   });
 
   const append = (buf) => { if (logFile) fs.appendFile(logFile, buf).catch(() => {}); };
@@ -341,6 +470,64 @@ async function ensureViteProject(dir, logFile) {
   }
 
   await run('npm', ['install'], { cwd: dir, logFile });
+}
+
+async function buildWithSelfHealOnce({
+  outDir,
+  logFile,
+  modelArg,
+  aiderEnv,
+  specPath,
+  stageSpecPath,
+  title,
+  scenario,
+}) {
+  try {
+    await run('npm', ['run', 'build', '--', '--base', './'], { cwd: outDir, logFile });
+    return { repaired: false };
+  } catch (firstErr) {
+    const firstErrMsg = [
+      firstErr?.message || String(firstErr),
+      firstErr?.err || '',
+      firstErr?.out || '',
+    ].filter(Boolean).join('\n');
+
+    await fs.appendFile(logFile, `\nBUILD_FIRST_ATTEMPT_FAILED:\n${firstErrMsg}\n`).catch(()=>{});
+
+    const fixPrompt = [
+      `ROLE: Build Fix Engineer. Fix the current project so that 'npm run build -- --base ./' passes.`,
+      `Project: ${title}`,
+      scenario ? `Scenario: ${scenario}` : null,
+      `Build error (verbatim):`,
+      firstErrMsg,
+      `Rules:`,
+      `- Apply minimal, targeted code fixes only.`,
+      `- Do NOT rewrite whole architecture.`,
+      `- Ensure imports/files and package scripts are consistent.`,
+      `- Output only code changes.`,
+    ].filter(Boolean).join('\n');
+
+    const readArgs = [specPath];
+    if (stageSpecPath && await exists(stageSpecPath)) readArgs.push(stageSpecPath);
+
+    await run(AIDER, [
+      '--model', modelArg,
+      '--no-git',
+      ...readArgs.flatMap((p) => ['--read', p]),
+      '--yes-always',
+      '--no-auto-commits',
+      '--no-suggest-shell-commands',
+      '--no-attribute-author',
+      '--no-attribute-committer',
+      '--message', fixPrompt,
+    ], { cwd: outDir, logFile, env: aiderEnv });
+
+    // Reinstall in case repair introduced/changed dependencies
+    await run('npm', ['install'], { cwd: outDir, logFile });
+    await run('npm', ['run', 'build', '--', '--base', './'], { cwd: outDir, logFile });
+    await fs.appendFile(logFile, '\nBUILD_SELF_HEAL_SUCCESS: build passed after one repair round.\n').catch(()=>{});
+    return { repaired: true };
+  }
 }
 
 // --- RunId & Event Logger ---
@@ -516,6 +703,7 @@ async function main() {
       `- CRITICAL INTERACTION: Follow "Drag & Drop Safety" in DAILY_SPEC.md. Use 'framer-motion' for UI physics and transitions.`,
       `- Language: Use ${LANG} for ALL UI and content.`,
       `- No external APIs. Use a "SimulationEngine" for all data.`,
+      `- PATH SAFETY CONTRACT (MANDATORY): All file operations must stay inside the current project root. NEVER read/write files with '../' paths or absolute paths.`,
       `- Ensure 'npm run build -- --base ./' works.` + (scenario ? `\n- CRITICAL: Your README.md MUST include a section '## Scenario' containing exactly the scenario text provided above.` : ''),
       `- BUILD CONTRACT (MANDATORY): You MUST output a valid standalone 'package.json' in the project root with scripts: "dev": "vite", "build": "vite build", "preview": "vite preview".`,
       `- PROJECT CONTRACT (MANDATORY): Include Vite-compatible project structure and required config files for Tailwind/PostCSS when Tailwind is used. Do NOT output monorepo/workspace-only package.json. Your 'vite.config.ts' MUST include 'base: "./"' to ensure assets load correctly in subfolders.` ,
@@ -552,13 +740,61 @@ async function main() {
       typeSpecific = standardPrompt;
     }
 
-    const buildMsg = [
+    const buildMsgFull = [
       `ROLE: Implementation Engineer. Focus on turning spec into production-ready code quickly and accurately.`,
       ...basePrompt,
       ...(isFunMode ? funCreativePrompt : []),
       ...typeSpecific,
       ...tailPrompt,
     ].filter(Boolean).join('\n');
+
+    // Lightweight build prompt for better idle stability (default).
+    // Full prompt is still available via DAILY_APP_LAB_BUILD_PROMPT_MODE=full
+    const typeSpecificLite = ideaType === 'game'
+      ? [
+          `- Build a playable and visually appealing game core loop first, then polish.`,
+          `- Keep one main canvas scene + one compact HUD panel.`,
+          `- Must support replay + reset + local high score.`,
+        ]
+      : ideaType === 'effect'
+        ? [
+            `- Build one strong visual effect with stable 60fps-friendly canvas loop.`,
+            `- Keep one main canvas scene + one compact HUD panel.`,
+            `- Must support replay demo + save PNG.`,
+          ]
+        : [
+            `- Build a compact, complete MVP flow with one primary interaction.`,
+            `- Keep UI simple: single top shell + collapsible controls.`,
+          ];
+
+    const tailPromptLite = [
+      `- Language: Use ${LANG} for ALL UI and content.`,
+      `- No external APIs. Use local simulation/mock data only.`,
+      `- PATH SAFETY CONTRACT: all edits must stay in current project root; never use '../' or absolute paths.`,
+      `- Ensure 'npm run build -- --base ./' works.` + (scenario ? `\n- CRITICAL: Your README.md MUST include a section '## Scenario' containing exactly the scenario text provided above.` : ''),
+      `- BUILD CONTRACT: package.json scripts must include dev/build/preview for Vite.`,
+      `- PROJECT CONTRACT: include Vite + Tailwind/PostCSS configs; vite.config.ts MUST set base: './'.`,
+      `- UI CONTRACT: do not render a permanently expanded debug console by default.`,
+      `- NUMERIC CONTRACT: guard canvas geometry values from NaN/undefined.`,
+      `- PERFORMANCE CONTRACT: avoid ctx.filter in animation loops; prefer batched fillRect/strokeRect for many particles.`,
+      `- SOUNDSCAPE CONTRACT: include mute toggle and only resume audio after first user interaction.`,
+      `\nOutput instructions:`,
+      `- Just output the code. No explanations.`,
+      `- Include required files only; keep file count compact and practical.`,
+      `- MUST include README.md.`,
+    ];
+
+    const buildMsgLite = [
+      `ROLE: Implementation Engineer. Deliver a reliable, buildable MVP first; keep implementation concise.`,
+      ...basePrompt,
+      ...(isFunMode ? [
+        `- FUN MODE: prioritize playful visuals and interactions, but avoid over-engineering.`,
+      ] : []),
+      ...typeSpecificLite,
+      ...tailPromptLite,
+    ].filter(Boolean).join('\n');
+
+    const buildMsg = BUILD_PROMPT_MODE === 'full' ? buildMsgFull : buildMsgLite;
 
     const specMsg = [
       `ROLE: Product Spec Architect. Your ONLY job is to produce a rigorous implementation plan before coding.`,
@@ -615,6 +851,9 @@ async function main() {
     
     await fs.appendFile(logFile, `Using Azure AI config for Aider. Endpoint: ${cleanEndpoint}\n`).catch(()=>{});
   }
+
+  await fs.appendFile(logFile, `Build prompt mode: ${BUILD_PROMPT_MODE === 'full' ? 'full' : 'lite'}\n`).catch(()=>{});
+  await fs.appendFile(logFile, `Build stage timeout: ${BUILD_STAGE_TIMEOUT_MS}ms\n`).catch(()=>{});
 
   const modelArg = MODEL.includes('/') ? MODEL : `azure/${MODEL}`;
 
@@ -676,7 +915,25 @@ async function main() {
         '--no-attribute-author',
         '--no-attribute-committer',
         '--message', stagePrompt,
-      ], { cwd: outDir, logFile, env: aiderEnv });
+      ], {
+        cwd: outDir,
+        logFile,
+        env: aiderEnv,
+        timeoutMs: stage === 'build' ? BUILD_STAGE_TIMEOUT_MS : 0,
+      });
+
+      const cleaned = await cleanupLeakedRootFiles({ rootDir: ROOT, outDir, logFile });
+      if (cleaned.length > 0) {
+        await eventLog.emit('build.path_safety.cleaned', {
+          runId: RUN_ID,
+          ideaId,
+          outId,
+          title,
+          stage,
+          removedCount: cleaned.length,
+          removed: cleaned,
+        });
+      }
 
       const stageOutput = {
         ...(stageArtifactBase),
@@ -697,6 +954,18 @@ async function main() {
       await writeStageArtifact({ outDir, stage, sequence, payload: stageOutput });
       await eventLog.emit('build.stage.success', { runId: RUN_ID, ideaId, outId, title, stage });
     } catch (e) {
+      const cleaned = await cleanupLeakedRootFiles({ rootDir: ROOT, outDir, logFile });
+      if (cleaned.length > 0) {
+        await eventLog.emit('build.path_safety.cleaned', {
+          runId: RUN_ID,
+          ideaId,
+          outId,
+          title,
+          stage,
+          removedCount: cleaned.length,
+          removed: cleaned,
+        });
+      }
       const stageErr = String(e?.message || e);
       await fs.appendFile(logFile, `\nAIDER_STAGE_FAILED(${stage}): ${stageErr}\n`).catch(()=>{});
       const stageFailure = {
@@ -719,7 +988,20 @@ async function main() {
 
   // Build inside outDir
   await writeBuildStatus('running', { title, outId, progress: 70, stage: 'building' });
-  await run('npm', ['run', 'build', '--', '--base', './'], { cwd: outDir, logFile });
+  const stageSpecPath = path.join(outDir, 'STAGE_SPEC.md');
+  const buildResult = await buildWithSelfHealOnce({
+    outDir,
+    logFile,
+    modelArg,
+    aiderEnv,
+    specPath,
+    stageSpecPath,
+    title,
+    scenario,
+  });
+  if (buildResult.repaired) {
+    await eventLog.emit('build.repair.success', { runId: RUN_ID, ideaId, outId, title, stage: 'building' });
+  }
 
   // Optional visual review with Playwright (screenshot + short video)
   await writeBuildStatus('running', { title, outId, progress: 82, stage: 'visual-review' });
@@ -734,6 +1016,7 @@ async function main() {
       ideaId,
       title,
       stage: 'visual-review',
+      sequence: ENABLED_STAGES.length + 1,
       mode: 'sequential',
       status: visualReview ? 'success' : 'skipped-or-failed',
       output: visualReview || null,
