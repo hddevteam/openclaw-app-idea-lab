@@ -43,6 +43,8 @@ Stage artifacts (JSON):
 - `00-pipeline.json`: pipeline metadata (stages, params, execution mode).
 - `01-spec.json`, `02-build.json`, `03-review.json`: per-stage input/output/status.
 - `04-visual-review.json`: optional Playwright screenshot/video review metadata.
+- Every artifact includes `schemaVersion` (currently `1.0.0`) and `artifactType`.
+- Artifacts are validated before write; invalid payloads fail fast to avoid silent contract drift.
 
 Configure stages via env:
 
