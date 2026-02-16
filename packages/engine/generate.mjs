@@ -323,6 +323,12 @@ async function main() {
       `- STRUCTURE CONTRACT (MANDATORY): HUD info and runtime controls should be integrated into one unified shell component, not split into separate floating HUD and console components.`,
       `- NUMERIC CONTRACT (MANDATORY): Always wrap canvas and SVG geometry values in 'Number.isFinite()' checks or ensure defaults (via short-circuiting). Avoid passing 'NaN', 'undefined', or 'null' to 'createRadialGradient', 'arc', or 'moveTo'. Handle missing coordinates in demo/simulation scripts by falling back to the previous known position.`,
       `- PERFORMANCE CONTRACT (MANDATORY): For canvas-based visual apps, AVOID using 'ctx.filter' inside the animation loop (extremely slow). Prefer batching drawing operations (e.g. group by color). Use 'fillRect' or 'strokeRect' instead of 'arc'/'beginPath' for high-count particles (>100) to maintain 60FPS.`,
+      `- VISUAL PULSE CONTRACT (MANDATORY): Static central elements (orbs, portals, glowing cores) MUST have a subtle 'breathing' or 'pulsing' animation using 'Math.sin(time)'. This prevents the visuals from looking "stiff" or "dead" when the user is idle. The pulse should affect scale, opacity, or gradient radii.`,
+      `- SOUNDSCAPE CONTRACT (MANDATORY): Creative projects MUST include an elegant, low-volume "Ambient Soundscape" that matches the atmosphere.
+        • IMPLEMENTATION: Use 'Web Audio API' (Oscillators/Gain/Filters) for procedural ambient loops OR small, high-quality public MP3 loops.
+        • USER CONTROL: You MUST include a "Mute/Unmute" toggle in the HUD.
+        • INTERACTION: Add subtle, high-quality interaction sounds (e.g., soft clicks, glass pings, or low-pass filtered noise) for buttons or key visual events.
+        • AUTO-PLAY SAFETY: Start audio ONLY upon first user interaction (click/touch/move) to comply with browser policies. Show a "Click to Enter/Start Audio" overlay if necessary.`,
       `\nOutput instructions:`,
       `- Just output the code. No explanations.`,
       isVisualApp
