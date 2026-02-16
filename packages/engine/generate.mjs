@@ -252,7 +252,8 @@ async function main() {
       `- Read and strictly follow ALL standards in DAILY_SPEC.md.`,
       `- Tech stack: ${chosenUI} + ${chosenStyling}.`,
       isFunMode
-        ? `- THEME BASELINE (FUN MODE): Use the palette in 'theme.json' as a creative seed, and map core tokens to CSS variables in index.css. You MAY extend with extra accent/gradient/neon tokens for stronger visual identity.`
+        ? `- THEME BASELINE (FUN MODE): Use the palette in 'theme.json' as a creative seed. Map core tokens to CSS variables in index.css.
+        - THEME LOCK (MANDATORY): Because these apps use a static dark background/canvas, you MUST lock text colors (--text) to light values regardless of system theme. Do NOT use @media (prefers-color-scheme: light) to flip text or background colors as it will make UI invisible against the hardcoded dark canvas.`
         : `- CRITICAL THEME: Use the palette defined in 'theme.json'. Map these to CSS variables in your index.css:`,
       ...themeVars,
     ];
@@ -262,6 +263,7 @@ async function main() {
       `- CRITICAL VISUAL IMPACT: This is a VISUAL EXPERIENCE app. The #1 priority is creating a stunning, "can't stop watching" visual effect that makes users say "Wow!" and want to share/record their screen.`,
       `- RENDERING ENGINE: You MUST use <canvas> (Canvas 2D or WebGL) as the PRIMARY rendering surface for the core visual effect. Tailwind CSS is only for the minimal surrounding UI (controls, buttons). The canvas should occupy at least 70% of the viewport.`,
       `- UNIFIED HUD RULE (MANDATORY): Merge the scenario HUD and control console into ONE unified top container (single card/rail). Do NOT render them as two separate floating panels.`,
+      `- HUD TEXT SAFETY (MANDATORY): Always wrap the scenario/description text in a container with a sensible 'max-w' (e.g., max-w-[420px]) and use 'truncate' or 'line-clamp-2' to prevent extremely long descriptions from squeezing action buttons (Replay/Save) or breaking the layout alignment.`,
       `- INSIDE THE UNIFIED CONTAINER: keep the top row for title/actions (Replay/Save/Help), and place controls/metrics in collapsible sections (Accordion/Drawer/Tabs) within the same container.`,
       `- HUD BUDGET (MANDATORY): Do NOT create a large persistent "console/control panel" that occupies core viewport space. Any controls must stay lightweight and compact.`,
       `- PANEL BEHAVIOR (MANDATORY): If advanced controls are needed, they MUST be collapsible/drawer-style and DEFAULT COLLAPSED on first load.`,
@@ -277,7 +279,7 @@ async function main() {
       `- COLOR: Bold, vibrant, high-saturation colors are ENCOURAGED. Neon glows, vivid gradients, and high-contrast palettes make visual toys pop. Use the theme.json palette as the base, but amplify it.`,
       `- INTERACTIVITY: Every user touch/mouse move should produce an IMMEDIATE, satisfying visual response (particles spawn, colors shift, patterns react). Latency must be < 16ms.`,
       `- AUTO-DEMO: On first load, start an eye-catching automated animation sequence that showcases the visual effect at its best for 5-8 seconds. Include a "Replay" button.`,
-      `- EXPORT: Include a "Save Screenshot" button (canvas.toDataURL → download) and ideally a "Record GIF" or screen-record prompt.`,
+      `- EXPORT: Include a "Save Screenshot" button (canvas.toDataURL → download). Do NOT include "Copy Result" or "Share Preview" buttons as they don't apply to this digital toy.`,
     ];
 
     // Standard tool/utility prompt
@@ -299,6 +301,7 @@ async function main() {
       `- MODERN POLISH: Add tasteful motion choreography (stagger, spring, parallax depth) and a memorable hero state on first paint.`,
       `- GUARDRAILS: Keep interactive controls usable on mobile; respect reduced-motion preference for heavy animation.`,
       `- FUN LAYOUT FOCUS: Prioritize the play surface/canvas. Keep control UI as compact floating chips, mini-toolbar, or slide-out panel (default hidden).`,
+      `- NO UTILITY BLOAT: Do NOT implement "Copy Result" or "Share Preview" features. Focus exclusively on the creative interaction and visual export (Save PNG).`,
     ];
 
     // Game-specific additions
@@ -315,7 +318,7 @@ async function main() {
       `- No external APIs. Use a "SimulationEngine" for all data.`,
       `- Ensure 'npm run build -- --base ./' works.` + (scenario ? `\n- CRITICAL: Your README.md MUST include a section '## Scenario' containing exactly the scenario text provided above.` : ''),
       `- BUILD CONTRACT (MANDATORY): You MUST output a valid standalone 'package.json' in the project root with scripts: "dev": "vite", "build": "vite build", "preview": "vite preview".`,
-      `- PROJECT CONTRACT (MANDATORY): Include Vite-compatible project structure and required config files for Tailwind/PostCSS when Tailwind is used. Do NOT output monorepo/workspace-only package.json.` ,
+      `- PROJECT CONTRACT (MANDATORY): Include Vite-compatible project structure and required config files for Tailwind/PostCSS when Tailwind is used. Do NOT output monorepo/workspace-only package.json. Your 'vite.config.ts' MUST include 'base: "./"' to ensure assets load correctly in subfolders.` ,
       `- UI CONTRACT (MANDATORY): The main experience area must remain unobstructed. Do NOT output a permanently expanded debug/console panel as part of the default viewport.`,
       `- STRUCTURE CONTRACT (MANDATORY): HUD info and runtime controls should be integrated into one unified shell component, not split into separate floating HUD and console components.`,
       `- NUMERIC CONTRACT (MANDATORY): Always wrap canvas and SVG geometry values in 'Number.isFinite()' checks or ensure defaults (via short-circuiting). Avoid passing 'NaN', 'undefined', or 'null' to 'createRadialGradient', 'arc', or 'moveTo'. Handle missing coordinates in demo/simulation scripts by falling back to the previous known position.`,

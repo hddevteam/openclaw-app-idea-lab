@@ -30,6 +30,7 @@ Every day generate a **different**, **interactive**, **elegant** app project (Vi
 - **Tangible Output**:
   - A "Copy Result" or "Export" button must be visible on the first screen.
   - The app must produce something the user can take away (text, image, JSON).
+  - **Exception for Creative/Fun projects**: Omit "Copy Result" or "Share Preview" if no meaningful text/data is produced. Focus purely on "Export Image/Screenshot" for visual satisfaction.
 
 ### 3. Localization & Language Consistency
 - **Full-Stack Localization**: All generated content must strictly use the language specified in the prompt. Ensure consistency across:
@@ -114,9 +115,9 @@ Each daily project must clearly state at least one real-world application scenar
 #### Practical Features (Choose at least 2)
 - **Export Capability**: 
   - PNG/SVG for visualizations (use `html2canvas` or native canvas export)
-  - JSON/CSV for data tables
-  - Copy to clipboard functionality
-  - Share URL with encoded state (base64 query params)
+  - JSON/CSV for data tables (Common for tools; OMIT for Creative/Fun projects)
+  - Copy to clipboard functionality (Common for tools; OMIT for Creative/Fun projects)
+  - Share URL with encoded state (base64 query params) (OMIT for Creative/Fun projects unless it saves a specific visual state)
 - **Persistence**: 
   - Save/load presets to localStorage
   - Import/export config as JSON file
