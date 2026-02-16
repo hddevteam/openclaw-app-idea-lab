@@ -1,7 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
 import { appendManifest } from './core/modules/manifest_update.mjs';
@@ -48,6 +50,28 @@ async function getAzureConfig() {
 const MODEL = process.env.AZURE_OPENAI_MODEL || 'gpt-5.2';
 const AIDER = process.env.DAILY_APP_LAB_AIDER_BIN || 'aider';
 const LANG = process.env.DAILY_APP_LAB_LANG || 'zh-CN';
+const REVIEW_PORT = Number(process.env.DAILY_APP_LAB_PLAYWRIGHT_PORT || 4173);
+const PLAYWRIGHT_REVIEW_ENABLED = String(process.env.DAILY_APP_LAB_PLAYWRIGHT_REVIEW || '').toLowerCase() === '1';
+const PLAYWRIGHT_REVIEW_VIDEO_ENABLED = String(process.env.DAILY_APP_LAB_PLAYWRIGHT_VIDEO || '').toLowerCase() === '1';
+
+const STAGE_VALUES = /** @type {const} */ (['spec', 'build', 'review']);
+const STAGE_ARTIFACT_DIR = 'stage-artifacts';
+function parseStages(raw) {
+  const defaultStages = ['spec', 'build', 'review'];
+  if (!raw || !String(raw).trim()) return defaultStages;
+  const wanted = String(raw)
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+
+  const valid = [];
+  for (const s of wanted) {
+    if (STAGE_VALUES.includes(s) && !valid.includes(s)) valid.push(s);
+  }
+  return valid.length ? valid : defaultStages;
+}
+
+const ENABLED_STAGES = parseStages(process.env.DAILY_APP_LAB_GENERATION_STAGES);
 
 // --- Idea Type Classification (mirrors planner_research.mjs logic) ---
 function classifyIdeaTypeFromText(title, scenario, keywords) {
@@ -126,6 +150,155 @@ function run(cmd, args, { cwd, logFile, env = {} } = {}) {
       else reject(Object.assign(new Error(`${cmd} ${args.join(' ')} exited ${code}`), { code, out, err }));
     });
   });
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sha256(input) {
+  return createHash('sha256').update(String(input || ''), 'utf8').digest('hex');
+}
+
+function stageArtifactPath(outDir, stage, sequence) {
+  const n = String(sequence).padStart(2, '0');
+  return path.join(outDir, STAGE_ARTIFACT_DIR, `${n}-${stage}.json`);
+}
+
+async function writeStageArtifact({ outDir, stage, sequence, payload }) {
+  const dir = path.join(outDir, STAGE_ARTIFACT_DIR);
+  await fs.mkdir(dir, { recursive: true });
+  const p = stageArtifactPath(outDir, stage, sequence);
+  await writeJsonAtomic(p, payload);
+  return p;
+}
+
+async function waitForHttpReady(url, { timeoutMs = 20_000, intervalMs = 500 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr = null;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url, { method: 'GET' });
+      if (res.ok) return true;
+    } catch (e) {
+      lastErr = e;
+    }
+    await sleep(intervalMs);
+  }
+  throw new Error(`Preview server not ready in ${timeoutMs}ms: ${url}. LastError=${lastErr?.message || lastErr || 'N/A'}`);
+}
+
+async function runPlaywrightReview({ outDir, outId, logFile, eventLog, runId, ideaId, title }) {
+  if (!PLAYWRIGHT_REVIEW_ENABLED) {
+    await fs.appendFile(logFile, 'Playwright review skipped: DAILY_APP_LAB_PLAYWRIGHT_REVIEW is not enabled.\n').catch(() => {});
+    return null;
+  }
+
+  let chromium;
+  try {
+    ({ chromium } = await import('playwright'));
+  } catch (e) {
+    await fs.appendFile(logFile, `Playwright review skipped: playwright not installed (${e?.message || e}).\n`).catch(() => {});
+    await eventLog.emit('build.review.skipped', {
+      runId,
+      ideaId,
+      outId,
+      reason: 'playwright-not-installed',
+      detail: e?.message || String(e)
+    });
+    return null;
+  }
+
+  const reviewDir = path.join(outDir, 'runtime-review');
+  await fs.mkdir(reviewDir, { recursive: true });
+  const previewUrl = `http://127.0.0.1:${REVIEW_PORT}`;
+
+  const preview = spawn('npm', ['run', 'preview', '--', '--host', '127.0.0.1', '--port', String(REVIEW_PORT)], {
+    cwd: outDir,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, INIT_CWD: outDir }
+  });
+
+  const append = (buf) => { if (logFile) fs.appendFile(logFile, buf).catch(() => {}); };
+  preview.stdout.on('data', (b) => append(b));
+  preview.stderr.on('data', (b) => append(b));
+
+  let browser;
+  let context;
+  let page;
+  let videoPath = null;
+  try {
+    await waitForHttpReady(previewUrl, { timeoutMs: 25_000, intervalMs: 400 });
+
+    browser = await chromium.launch({ headless: true });
+    context = await browser.newContext(
+      PLAYWRIGHT_REVIEW_VIDEO_ENABLED
+        ? {
+            viewport: { width: 1440, height: 900 },
+            recordVideo: {
+              dir: reviewDir,
+              size: { width: 1280, height: 720 }
+            }
+          }
+        : { viewport: { width: 1440, height: 900 } }
+    );
+
+    page = await context.newPage();
+    await page.goto(previewUrl, { waitUntil: 'networkidle', timeout: 35_000 });
+
+    // simulate a short human-like interaction to trigger visual/audio reveal paths
+    await page.mouse.move(300, 280);
+    await page.mouse.down();
+    await page.mouse.move(600, 360, { steps: 16 });
+    await page.mouse.move(840, 420, { steps: 16 });
+    await page.mouse.up();
+    await page.waitForTimeout(1200);
+
+    const screenshotPath = path.join(reviewDir, `${outId}-review.png`);
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+
+    const video = page.video();
+    await context.close();
+    if (PLAYWRIGHT_REVIEW_VIDEO_ENABLED && video) {
+      videoPath = await video.path();
+    }
+    await browser.close();
+
+    await eventLog.emit('build.review.success', {
+      runId,
+      ideaId,
+      outId,
+      title,
+      screenshotPath,
+      videoPath,
+      reviewUrl: previewUrl
+    });
+
+    await fs.appendFile(logFile, `Playwright review complete. screenshot=${screenshotPath}${videoPath ? `, video=${videoPath}` : ''}\n`).catch(() => {});
+    return { screenshotPath, videoPath, reviewUrl: previewUrl };
+  } catch (e) {
+    await eventLog.emit('build.review.failed', {
+      runId,
+      ideaId,
+      outId,
+      title,
+      error: e?.message || String(e)
+    });
+    await fs.appendFile(logFile, `Playwright review failed: ${e?.message || e}\n`).catch(() => {});
+    return null;
+  } finally {
+    if (context) {
+      try { await context.close(); } catch (_e) { /* ignore cleanup errors */ }
+    }
+    if (browser) {
+      try { await browser.close(); } catch (_e) { /* ignore cleanup errors */ }
+    }
+    if (preview && !preview.killed) {
+      preview.kill('SIGTERM');
+      await Promise.race([once(preview, 'close'), sleep(1_000)]).catch(() => {});
+      if (!preview.killed) preview.kill('SIGKILL');
+    }
+  }
 }
 
 async function ensureViteProject(dir, logFile) {
@@ -231,6 +404,30 @@ async function main() {
   }
 
   await fs.appendFile(logFile, `Idea Type: ${ideaType} (isVisualApp: ${isVisualApp}, isFunMode: ${isFunMode})\n`).catch(()=>{});
+  await fs.appendFile(logFile, `Generation Stages: ${ENABLED_STAGES.join(' -> ')}\n`).catch(()=>{});
+
+  const stageArtifactsPlan = {
+    runId: RUN_ID,
+    outId,
+    ideaId,
+    title,
+    executionMode: 'sequential',
+    stages: ENABLED_STAGES,
+    params: {
+      model: MODEL,
+      lang: LANG,
+      playwrightReview: PLAYWRIGHT_REVIEW_ENABLED,
+      playwrightVideo: PLAYWRIGHT_REVIEW_VIDEO_ENABLED,
+      playwrightPort: REVIEW_PORT,
+    },
+    createdAt: new Date().toISOString(),
+  };
+  await writeStageArtifact({
+    outDir,
+    stage: 'pipeline',
+    sequence: 0,
+    payload: stageArtifactsPlan,
+  });
 
   // Stability logic: Fixed tech stack to reduce build failures and ensure reliable output
   const chosenStyling = 'Tailwind CSS (standard v3 via PostCSS)';
@@ -352,12 +549,47 @@ async function main() {
       typeSpecific = standardPrompt;
     }
 
-    const msg = [
+    const buildMsg = [
+      `ROLE: Implementation Engineer. Focus on turning spec into production-ready code quickly and accurately.`,
       ...basePrompt,
       ...(isFunMode ? funCreativePrompt : []),
       ...typeSpecific,
       ...tailPrompt,
     ].filter(Boolean).join('\n');
+
+    const specMsg = [
+      `ROLE: Product Spec Architect. Your ONLY job is to produce a rigorous implementation plan before coding.`,
+      `Write a file named STAGE_SPEC.md in the project root and overwrite it if it exists.`,
+      `The file must include:`,
+      `1) Scope/Goal summary`,
+      `2) Component/file map (expected files and responsibilities)`,
+      `3) State/event flow (especially draw/gesture -> render -> sound hooks)`,
+      `4) Risk checklist and mitigations (autoplay policy, performance hotspots, mobile interaction)`,
+      `5) Acceptance checklist aligned to DAILY_SPEC and SOUNDSCAPE CONTRACT`,
+      `Rules:`,
+      `- Do NOT create app code files in this stage.`,
+      `- Use concise markdown and explicit bullets.`,
+      `- Language: ${LANG}.`,
+      scenario ? `- Must include the exact scenario text once: ${scenario}` : null,
+    ].filter(Boolean).join('\n');
+
+    const reviewMsg = [
+      `ROLE: Principal Reviewer. Review and improve the generated project in-place.`,
+      `Input material to review:`,
+      `- Generated code in current folder`,
+      `- STAGE_SPEC.md (if present)`,
+      `Review checklist (must patch issues directly):`,
+      `1) DAILY_SPEC compliance`,
+      `2) SOUNDSCAPE CONTRACT compliance (mute toggle, safe resume on user gesture, subtle interaction SFX)`,
+      `3) Unified HUD and compact controls`,
+      `4) Animation smoothness and canvas safety checks (avoid NaN/undefined geometry)`,
+      `5) Build reliability and script completeness in package.json`,
+      `6) If Playwright artifacts are present under runtime-review/, use screenshot/video to refine first-screen visual clarity`,
+      `Output rules:`,
+      `- Apply fixes directly to source files.`,
+      `- Keep architecture consistent; avoid broad rewrites.`,
+      `- Do not output explanations, only code edits.`,
+    ].join('\n');
 
   // Load Azure config
   const az = await getAzureConfig();
@@ -383,27 +615,99 @@ async function main() {
 
   const modelArg = MODEL.includes('/') ? MODEL : `azure/${MODEL}`;
 
-  // Run aider
-  try {
-    await run(AIDER, [
-      '--model', modelArg,
-      '--no-git',
-      '--read', specPath, // Ensure SPEC is visible to Aider!
-      '--yes-always',
-      '--no-auto-commits',
-      '--no-suggest-shell-commands',
-      '--no-attribute-author',
-      '--no-attribute-committer',
-      '--message', msg,
-    ], { cwd: outDir, logFile, env: aiderEnv });
-  } catch (e) {
-    // Detect common "bad output" causes (token limit, content filter, missing key)
-    const msg = String(e?.message || e);
-    await fs.appendFile(logFile, `\nAIDER_FAILED: ${msg}\n`).catch(()=>{});
+  // Run staged generation with role-specific prompts
+  for (let i = 0; i < ENABLED_STAGES.length; i += 1) {
+    const stage = ENABLED_STAGES[i];
+    const sequence = i + 1;
+    const stagePrompt = stage === 'spec' ? specMsg : stage === 'build' ? buildMsg : reviewMsg;
+    const stageReadPaths = [specPath];
+    if (stage !== 'spec') {
+      const stageSpecPath = path.join(outDir, 'STAGE_SPEC.md');
+      if (await exists(stageSpecPath)) stageReadPaths.push(stageSpecPath);
+    }
+    const stageReadArgs = stageReadPaths.flatMap((p) => ['--read', p]);
 
-    // If Aider failed, do NOT silently scaffold a template (would create "empty project")
-    // Instead, fail this generation so backlog can move on.
-    throw e;
+    const stageArtifactBase = {
+      runId: RUN_ID,
+      outId,
+      ideaId,
+      title,
+      stage,
+      sequence,
+      role: stage === 'spec'
+        ? 'Product Spec Architect'
+        : stage === 'build'
+          ? 'Implementation Engineer'
+          : 'Principal Reviewer',
+      mode: 'sequential',
+      startedAt: new Date().toISOString(),
+      input: {
+        readFiles: stageReadPaths,
+        promptSha256: sha256(stagePrompt),
+        promptLength: stagePrompt.length,
+      },
+      params: {
+        modelArg,
+        lang: LANG,
+      },
+      status: 'running'
+    };
+    await writeStageArtifact({ outDir, stage, sequence, payload: stageArtifactBase });
+
+    await eventLog.emit('build.stage.start', { runId: RUN_ID, ideaId, outId, title, stage });
+    await writeBuildStatus('running', {
+      title,
+      outId,
+      progress: stage === 'spec' ? 15 : stage === 'build' ? 35 : 55,
+      stage: `stage:${stage}`
+    });
+
+    try {
+      await run(AIDER, [
+        '--model', modelArg,
+        '--no-git',
+        ...stageReadArgs,
+        '--yes-always',
+        '--no-auto-commits',
+        '--no-suggest-shell-commands',
+        '--no-attribute-author',
+        '--no-attribute-committer',
+        '--message', stagePrompt,
+      ], { cwd: outDir, logFile, env: aiderEnv });
+
+      const stageOutput = {
+        ...(stageArtifactBase),
+        endedAt: new Date().toISOString(),
+        status: 'success',
+        output: stage === 'spec'
+          ? {
+              artifactType: 'spec-markdown',
+              primaryFile: path.join(outDir, 'STAGE_SPEC.md'),
+              exists: await exists(path.join(outDir, 'STAGE_SPEC.md')),
+            }
+          : {
+              artifactType: 'code-mutation',
+              workspace: outDir,
+              note: 'Code updated in-place by stage role prompt.'
+            }
+      };
+      await writeStageArtifact({ outDir, stage, sequence, payload: stageOutput });
+      await eventLog.emit('build.stage.success', { runId: RUN_ID, ideaId, outId, title, stage });
+    } catch (e) {
+      const stageErr = String(e?.message || e);
+      await fs.appendFile(logFile, `\nAIDER_STAGE_FAILED(${stage}): ${stageErr}\n`).catch(()=>{});
+      const stageFailure = {
+        ...(stageArtifactBase),
+        endedAt: new Date().toISOString(),
+        status: 'failed',
+        error: {
+          message: stageErr,
+        }
+      };
+      await writeStageArtifact({ outDir, stage, sequence, payload: stageFailure });
+      e.stage = stage;
+      throw e;
+    }
   }
 
   await writeBuildStatus('running', { title, outId, progress: 40, stage: 'installing' });
@@ -413,6 +717,31 @@ async function main() {
   // Build inside outDir
   await writeBuildStatus('running', { title, outId, progress: 70, stage: 'building' });
   await run('npm', ['run', 'build', '--', '--base', './'], { cwd: outDir, logFile });
+
+  // Optional visual review with Playwright (screenshot + short video)
+  await writeBuildStatus('running', { title, outId, progress: 82, stage: 'visual-review' });
+  const visualReview = await runPlaywrightReview({ outDir, outId, logFile, eventLog, runId: RUN_ID, ideaId, title });
+  await writeStageArtifact({
+    outDir,
+    stage: 'visual-review',
+    sequence: ENABLED_STAGES.length + 1,
+    payload: {
+      runId: RUN_ID,
+      outId,
+      ideaId,
+      title,
+      stage: 'visual-review',
+      mode: 'sequential',
+      status: visualReview ? 'success' : 'skipped-or-failed',
+      output: visualReview || null,
+      params: {
+        enabled: PLAYWRIGHT_REVIEW_ENABLED,
+        video: PLAYWRIGHT_REVIEW_VIDEO_ENABLED,
+        port: REVIEW_PORT,
+      },
+      endedAt: new Date().toISOString(),
+    }
+  });
 
   await writeBuildStatus('running', { title, outId, progress: 90, stage: 'finalizing' });
   const rel = `/${outId}/dist/index.html`;
