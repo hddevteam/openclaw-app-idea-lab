@@ -182,7 +182,7 @@ async function cleanupLeakedRootFiles({ rootDir, outDir, logFile }) {
     }
   };
 
-  for (const rel of ['index.html', 'vite.config.ts', 'manifest.json', 'theme.json']) {
+  for (const rel of ['index.html', 'vite.config.ts', 'manifest.json', 'theme.json', path.join('outputs', 'package.json')]) {
     await tryRemoveIfZeroByte(path.join(root, rel));
   }
 
@@ -708,6 +708,7 @@ async function main() {
       `- BUILD CONTRACT (MANDATORY): You MUST output a valid standalone 'package.json' in the project root with scripts: "dev": "vite", "build": "vite build", "preview": "vite preview".`,
       `- PROJECT CONTRACT (MANDATORY): Include Vite-compatible project structure and required config files for Tailwind/PostCSS when Tailwind is used. Do NOT output monorepo/workspace-only package.json. Your 'vite.config.ts' MUST include 'base: "./"' to ensure assets load correctly in subfolders.` ,
       `- UI CONTRACT (MANDATORY): The main experience area must remain unobstructed. Do NOT output a permanently expanded debug/console panel as part of the default viewport.`,
+      `- ERROR UX CONTRACT (MANDATORY): If rendering/runtime errors are surfaced in an error panel/fallback, it MUST include a clear '重试' button (retry in-app) and may additionally provide '刷新页面' as fallback.`,
       `- STRUCTURE CONTRACT (MANDATORY): HUD info and runtime controls should be integrated into one unified shell component, not split into separate floating HUD and console components.`,
       `- NUMERIC CONTRACT (MANDATORY): Always wrap canvas and SVG geometry values in 'Number.isFinite()' checks or ensure defaults (via short-circuiting). Avoid passing 'NaN', 'undefined', or 'null' to 'createRadialGradient', 'arc', or 'moveTo'. Handle missing coordinates in demo/simulation scripts by falling back to the previous known position.`,
       `- PERFORMANCE CONTRACT (MANDATORY): For canvas-based visual apps, AVOID using 'ctx.filter' inside the animation loop (extremely slow). Prefer batching drawing operations (e.g. group by color). Use 'fillRect' or 'strokeRect' instead of 'arc'/'beginPath' for high-count particles (>100) to maintain 60FPS.`,
@@ -775,6 +776,7 @@ async function main() {
       `- BUILD CONTRACT: package.json scripts must include dev/build/preview for Vite.`,
       `- PROJECT CONTRACT: include Vite + Tailwind/PostCSS configs; vite.config.ts MUST set base: './'.`,
       `- UI CONTRACT: do not render a permanently expanded debug console by default.`,
+      `- ERROR UX CONTRACT: runtime error panel/fallback must include a visible '重试' button (in-app retry), with optional '刷新页面' fallback.`,
       `- NUMERIC CONTRACT: guard canvas geometry values from NaN/undefined.`,
       `- PERFORMANCE CONTRACT: avoid ctx.filter in animation loops; prefer batched fillRect/strokeRect for many particles.`,
       `- SOUNDSCAPE CONTRACT: include mute toggle and only resume audio after first user interaction.`,
