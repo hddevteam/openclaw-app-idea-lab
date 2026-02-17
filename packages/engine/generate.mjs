@@ -307,6 +307,154 @@ async function waitForHttpReady(url, { timeoutMs = 20_000, intervalMs = 500 } = 
   throw new Error(`Preview server not ready in ${timeoutMs}ms: ${url}. LastError=${lastErr?.message || lastErr || 'N/A'}`);
 }
 
+async function runCanvasRightCoverageCheck(page) {
+  return page.evaluate(async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    const canvases = Array.from(document.querySelectorAll('canvas')).filter((c) => {
+      const r = c.getBoundingClientRect();
+      return r.width >= 120 && r.height >= 120;
+    });
+
+    if (canvases.length === 0) {
+      return {
+        checkedCanvasCount: 0,
+        baselineDelta: 0,
+        interactionDelta: 0,
+        pass: false,
+        reason: 'no-visible-canvas'
+      };
+    }
+
+    function captureSignature() {
+      return canvases.map((canvas, idx) => {
+        const rect = canvas.getBoundingClientRect();
+        const x0 = Math.max(0, Math.floor(canvas.width * 0.65)); // right region only
+        const y0 = Math.max(0, Math.floor(canvas.height * 0.08));
+        const x1 = Math.min(canvas.width, Math.floor(canvas.width * 0.98));
+        const y1 = Math.min(canvas.height, Math.floor(canvas.height * 0.92));
+
+        const w = Math.max(0, x1 - x0);
+        const h = Math.max(0, y1 - y0);
+        if (w < 8 || h < 8) {
+          return { key: `${idx}`, values: [] };
+        }
+
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          return { key: `${idx}`, values: [] };
+        }
+
+        let img;
+        try {
+          img = ctx.getImageData(x0, y0, w, h).data;
+        } catch {
+          return { key: `${idx}`, values: [] };
+        }
+
+        const values = [];
+        const stepX = Math.max(2, Math.floor(w / 48));
+        const stepY = Math.max(2, Math.floor(h / 32));
+        for (let yy = 0; yy < h; yy += stepY) {
+          for (let xx = 0; xx < w; xx += stepX) {
+            const i = (yy * w + xx) * 4;
+            const r = img[i] ?? 0;
+            const g = img[i + 1] ?? 0;
+            const b = img[i + 2] ?? 0;
+            values.push((r + g + b) / 3);
+          }
+        }
+
+        return {
+          key: `${idx}:${Math.round(rect.width)}x${Math.round(rect.height)}`,
+          values,
+        };
+      });
+    }
+
+    function averageDelta(a, b) {
+      const m = new Map((b || []).map((x) => [x.key, x.values]));
+      let total = 0;
+      let count = 0;
+      for (const item of a || []) {
+        const next = m.get(item.key);
+        if (!next || !item.values?.length || !next.length) continue;
+        const n = Math.min(item.values.length, next.length);
+        if (n <= 0) continue;
+        let sum = 0;
+        for (let i = 0; i < n; i += 1) {
+          sum += Math.abs((item.values[i] ?? 0) - (next[i] ?? 0));
+        }
+        total += sum / (n * 255);
+        count += 1;
+      }
+      if (count === 0) return 0;
+      return total / count;
+    }
+
+    const dispatchPointer = (type, x, y, buttons = 0) => {
+      const el = document.elementFromPoint(x, y) || document.body;
+      const ev = new PointerEvent(type, {
+        pointerId: 91,
+        pointerType: 'mouse',
+        isPrimary: true,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clientX: x,
+        clientY: y,
+        buttons,
+        pressure: buttons ? 0.5 : 0,
+      });
+      el.dispatchEvent(ev);
+    };
+
+    const beforeA = captureSignature();
+    await sleep(180);
+    const beforeB = captureSignature();
+
+    const vw = Math.max(320, window.innerWidth || 0);
+    const vh = Math.max(320, window.innerHeight || 0);
+    const path = [
+      { x: vw * 0.78, y: vh * 0.46 },
+      { x: vw * 0.90, y: vh * 0.52 },
+      { x: vw * 0.84, y: vh * 0.66 },
+    ];
+
+    dispatchPointer('pointerdown', path[0].x, path[0].y, 1);
+    for (let seg = 0; seg < path.length - 1; seg += 1) {
+      const a = path[seg];
+      const b = path[seg + 1];
+      const steps = 10;
+      for (let i = 1; i <= steps; i += 1) {
+        const t = i / steps;
+        const x = a.x + (b.x - a.x) * t;
+        const y = a.y + (b.y - a.y) * t;
+        dispatchPointer('pointermove', x, y, 1);
+        await sleep(16);
+      }
+    }
+    dispatchPointer('pointerup', path[path.length - 1].x, path[path.length - 1].y, 0);
+
+    await sleep(260);
+    const after = captureSignature();
+
+    const baselineDelta = averageDelta(beforeA, beforeB);
+    const interactionDelta = averageDelta(beforeB, after);
+    const threshold = Math.max(0.008, baselineDelta * 1.35 + 0.003);
+    const pass = interactionDelta > threshold;
+
+    return {
+      checkedCanvasCount: canvases.length,
+      baselineDelta,
+      interactionDelta,
+      threshold,
+      pass,
+      reason: pass ? 'ok' : 'right-region-not-responsive-enough',
+    };
+  });
+}
+
 async function runPlaywrightReview({ outDir, outId, logFile, eventLog, runId, ideaId, title }) {
   if (!PLAYWRIGHT_REVIEW_ENABLED) {
     await fs.appendFile(logFile, 'Playwright review skipped: DAILY_APP_LAB_PLAYWRIGHT_REVIEW is not enabled.\n').catch(() => {});
@@ -382,9 +530,11 @@ async function runPlaywrightReview({ outDir, outId, logFile, eventLog, runId, id
     await page.mouse.move(300, 280);
     await page.mouse.down();
     await page.mouse.move(600, 360, { steps: 16 });
-    await page.mouse.move(840, 420, { steps: 16 });
+    await page.mouse.move(1220, 430, { steps: 20 });
     await page.mouse.up();
     await page.waitForTimeout(1200);
+
+    const canvasCoverage = await runCanvasRightCoverageCheck(page);
 
     const screenshotPath = path.join(reviewDir, `${outId}-review.png`);
     await page.screenshot({ path: screenshotPath, fullPage: true });
@@ -396,18 +546,34 @@ async function runPlaywrightReview({ outDir, outId, logFile, eventLog, runId, id
     }
     await browser.close();
 
-    await eventLog.emit('build.review.success', {
+    const reviewPassed = !!canvasCoverage?.pass;
+    const reviewPayload = {
       runId,
       ideaId,
       outId,
       title,
       screenshotPath,
       videoPath,
-      reviewUrl: previewUrl
-    });
+      reviewUrl: previewUrl,
+      canvasCoverage,
+      reviewPassed,
+    };
 
-    await fs.appendFile(logFile, `Playwright review complete. screenshot=${screenshotPath}${videoPath ? `, video=${videoPath}` : ''}\n`).catch(() => {});
-    return { screenshotPath, videoPath, reviewUrl: previewUrl };
+    if (reviewPassed) {
+      await eventLog.emit('build.review.success', reviewPayload);
+    } else {
+      await eventLog.emit('build.review.failed', {
+        ...reviewPayload,
+        error: `Canvas right-side responsiveness check failed: ${canvasCoverage?.reason || 'unknown'}`
+      });
+    }
+
+    await fs.appendFile(
+      logFile,
+      `Playwright review complete. pass=${reviewPassed} screenshot=${screenshotPath}${videoPath ? `, video=${videoPath}` : ''}, canvasCoverage=${JSON.stringify(canvasCoverage)}\n`
+    ).catch(() => {});
+
+    return { screenshotPath, videoPath, reviewUrl: previewUrl, canvasCoverage, reviewPassed };
   } catch (e) {
     await eventLog.emit('build.review.failed', {
       runId,
@@ -712,6 +878,7 @@ async function main() {
       `- STRUCTURE CONTRACT (MANDATORY): HUD info and runtime controls should be integrated into one unified shell component, not split into separate floating HUD and console components.`,
       `- NUMERIC CONTRACT (MANDATORY): Always wrap canvas and SVG geometry values in 'Number.isFinite()' checks or ensure defaults (via short-circuiting). Avoid passing 'NaN', 'undefined', or 'null' to 'createRadialGradient', 'arc', or 'moveTo'. Handle missing coordinates in demo/simulation scripts by falling back to the previous known position.`,
       `- PERFORMANCE CONTRACT (MANDATORY): For canvas-based visual apps, AVOID using 'ctx.filter' inside the animation loop (extremely slow). Prefer batching drawing operations (e.g. group by color). Use 'fillRect' or 'strokeRect' instead of 'arc'/'beginPath' for high-count particles (>100) to maintain 60FPS.`,
+      `- CANVAS COVERAGE CONTRACT (MANDATORY): Interactive content must not be visually confined to the left side. Ensure simulation coordinates are normalized/mapped to current viewport, and verify user/demo interactions produce visible changes in the right third of the canvas on desktop widths.`,
       `- VISUAL PULSE CONTRACT (MANDATORY): Static central elements (orbs, portals, glowing cores) MUST have a subtle 'breathing' or 'pulsing' animation using 'Math.sin(time)'. This prevents the visuals from looking "stiff" or "dead" when the user is idle. The pulse should affect scale, opacity, or gradient radii.`,
       `- SOUNDSCAPE CONTRACT (MANDATORY): Creative projects MUST include an elegant, low-volume "Ambient Soundscape" that matches the atmosphere.
         • IMPLEMENTATION: Use 'Web Audio API' (Oscillators/Gain/Filters) for procedural ambient loops OR small, high-quality public MP3 loops.
@@ -824,6 +991,7 @@ async function main() {
       `2) SOUNDSCAPE CONTRACT compliance (mute toggle, safe resume on user gesture, subtle interaction SFX)`,
       `3) Unified HUD and compact controls`,
       `4) Animation smoothness and canvas safety checks (avoid NaN/undefined geometry)`,
+      `4.1) Canvas coverage check: visual content must not be left-clustered; right-side interaction should visibly affect the scene (verify normalized coordinates, viewport mapping, DPR handling, and resize re-seeding when needed)`,
       `5) Build reliability and script completeness in package.json`,
       `6) If Playwright artifacts are present under runtime-review/, use screenshot/video to refine first-screen visual clarity`,
       `Output rules:`,
@@ -1020,7 +1188,7 @@ async function main() {
       stage: 'visual-review',
       sequence: ENABLED_STAGES.length + 1,
       mode: 'sequential',
-      status: visualReview ? 'success' : 'skipped-or-failed',
+      status: visualReview ? (visualReview.reviewPassed ? 'success' : 'failed') : 'skipped-or-failed',
       output: visualReview || null,
       params: {
         enabled: PLAYWRIGHT_REVIEW_ENABLED,

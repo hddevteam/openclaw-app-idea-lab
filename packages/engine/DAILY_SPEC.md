@@ -164,6 +164,7 @@ Each daily project must clearly state at least one real-world application scenar
 - [ ] Keyboard navigation is functional (Tab, Enter, Escape, Arrows)
 - [ ] Forms validate inputs and show clear error messages
 - [ ] Loading states appear for async operations
+- [ ] Canvas coverage check passes: visual content is not left-clustered, and interaction in the right third of viewport produces visible scene changes
 
 ### Performance & Resource Checks
 - [ ] Initial load < 3s on Fast 3G (Chrome DevTools Network throttling)
