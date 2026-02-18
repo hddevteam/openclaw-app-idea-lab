@@ -87,9 +87,10 @@ fi
 
 # refill backlog if low — use V2 Fun Pipeline (planner_research.mjs)
 if [ -f "$PROJECT_ROOT/runtime/data/idea_backlog.json" ]; then
-  # Count status:"new" safely (avoid grep -c + || echo producing "0\n0")
-  # We check for 'new' and 'implement-now' which are valid unimplemented tasks.
-  NEW_COUNT=$(grep -E '"status": "(new|implement-now)"' "$PROJECT_ROOT/runtime/data/idea_backlog.json" 2>/dev/null | wc -l | tr -d ' ')
+  # Count status safely under `set -euo pipefail`.
+  # `grep` with no matches returns exit code 1, which can abort the script.
+  # Use awk so no-match case is still a successful command and returns 0.
+  NEW_COUNT=$(awk '/"status": "(new|implement-now)"/{c++} END{print c+0}' "$PROJECT_ROOT/runtime/data/idea_backlog.json")
   NEW_COUNT=${NEW_COUNT:-0}
   log "backlog_new_status_count=$NEW_COUNT"
   # If there is at least 1 non-duplicate (not blocked) task, skip research to save budget.
