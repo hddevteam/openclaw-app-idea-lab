@@ -35,3 +35,5 @@ pnpm-debug.log*
 .aider*
 .aider/
 runtime-hub.pid
+hub_serve.pid
+hub_serve.out
