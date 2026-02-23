@@ -55,7 +55,7 @@ const REVIEW_PORT = Number(process.env.DAILY_APP_LAB_PLAYWRIGHT_PORT || 4173);
 const PLAYWRIGHT_REVIEW_ENABLED = String(process.env.DAILY_APP_LAB_PLAYWRIGHT_REVIEW || '').toLowerCase() === '1';
 const PLAYWRIGHT_REVIEW_VIDEO_ENABLED = String(process.env.DAILY_APP_LAB_PLAYWRIGHT_VIDEO || '').toLowerCase() === '1';
 const BUILD_PROMPT_MODE = String(process.env.DAILY_APP_LAB_BUILD_PROMPT_MODE || 'lite').toLowerCase();
-const BUILD_STAGE_TIMEOUT_MS = Math.max(60_000, Number(process.env.DAILY_APP_LAB_BUILD_STAGE_TIMEOUT_MS || 30 * 60 * 1000));
+const BUILD_STAGE_TIMEOUT_MS = Math.max(60_000, Number(process.env.DAILY_APP_LAB_BUILD_STAGE_TIMEOUT_MS || 60 * 60 * 1000));
 
 const STAGE_VALUES = /** @type {const} */ (['spec', 'build', 'review']);
 const STAGE_ARTIFACT_DIR = 'stage-artifacts';
@@ -493,7 +493,7 @@ async function runPlaywrightReview({ outDir, outId, logFile, eventLog, runId, id
     delete previewEnv[key];
   }
 
-  const preview = spawn('npm', ['run', 'preview', '--', '--host', '127.0.0.1', '--port', String(REVIEW_PORT)], {
+  const preview = spawn('npm', ['--no-workspaces', 'run', 'preview', '--', '--host', '127.0.0.1', '--port', String(REVIEW_PORT)], {
     cwd: outDir,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: previewEnv
@@ -604,7 +604,7 @@ async function ensureViteProject(dir, logFile) {
   if (!(await exists(pkg))) {
     // Scaffold a minimal Vite project only when nothing exists.
     // (We intentionally do NOT use this as a fallback for Aider failures.)
-    await run('npm', ['create', 'vite@latest', '.', '--', '--template', 'react'], { cwd: dir, logFile });
+    await run('npm', ['--no-workspaces', 'create', 'vite@latest', '.', '--', '--template', 'react'], { cwd: dir, logFile });
   }
 
   // Self-heal incomplete package scripts produced by model output
@@ -635,7 +635,7 @@ async function ensureViteProject(dir, logFile) {
     await fs.appendFile(logFile, `Self-heal skipped: unable to patch package.json scripts (${e?.message || e}).\n`).catch(()=>{});
   }
 
-  await run('npm', ['install'], { cwd: dir, logFile });
+  await run('npm', ['--no-workspaces', 'install'], { cwd: dir, logFile });
 }
 
 async function buildWithSelfHealOnce({
@@ -649,7 +649,7 @@ async function buildWithSelfHealOnce({
   scenario,
 }) {
   try {
-    await run('npm', ['run', 'build', '--', '--base', './'], { cwd: outDir, logFile });
+    await run('npm', ['--no-workspaces', 'run', 'build', '--', '--base', './'], { cwd: outDir, logFile });
     return { repaired: false };
   } catch (firstErr) {
     const firstErrMsg = [
@@ -689,8 +689,8 @@ async function buildWithSelfHealOnce({
     ], { cwd: outDir, logFile, env: aiderEnv });
 
     // Reinstall in case repair introduced/changed dependencies
-    await run('npm', ['install'], { cwd: outDir, logFile });
-    await run('npm', ['run', 'build', '--', '--base', './'], { cwd: outDir, logFile });
+    await run('npm', ['--no-workspaces', 'install'], { cwd: outDir, logFile });
+    await run('npm', ['--no-workspaces', 'run', 'build', '--', '--base', './'], { cwd: outDir, logFile });
     await fs.appendFile(logFile, '\nBUILD_SELF_HEAL_SUCCESS: build passed after one repair round.\n').catch(()=>{});
     return { repaired: true };
   }
