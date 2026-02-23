@@ -12,9 +12,18 @@ interface ProjectCardProps {
   feedback?: Feedback;
   onRateClick: (date: string) => void;
   onDelete: (date: string) => void;
+  isChallenged?: boolean;
+  onToggleChallenge?: (date: string) => void;
 }
 
-export const ProjectCard: React.FC<ProjectCardProps> = ({ entry, feedback, onRateClick, onDelete }) => {
+export const ProjectCard: React.FC<ProjectCardProps> = ({ 
+  entry, 
+  feedback, 
+  onRateClick, 
+  onDelete,
+  isChallenged,
+  onToggleChallenge 
+}) => {
   const [isDeleting, setIsDeleting] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const rating = feedback?.rating;
@@ -59,7 +68,10 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({ entry, feedback, onRat
   return (
     <div
       data-theme={themeId}
-      className="group relative rounded-3xl p-5 bg-white dark:bg-[#1c1c1e] hover:shadow-2xl transition-all duration-300 border border-[#e5e5e7] dark:border-[#2d2d2f] hover:translate-y-[-2px]"
+      className={clsx(
+        "group relative rounded-3xl p-5 bg-white dark:bg-[#1c1c1e] hover:shadow-2xl transition-all duration-300 border border-[#e5e5e7] dark:border-[#2d2d2f] hover:translate-y-[-2px]",
+        isChallenged && "border-blue-500 shadow-xl shadow-blue-500/10"
+      )}
     >
       <div className="flex justify-between items-start mb-4">
         <div className="flex flex-wrap gap-2">
@@ -74,7 +86,17 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({ entry, feedback, onRat
             </div>
           )}
         </div>
-        <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+          <button 
+            onClick={() => onToggleChallenge?.(entry.date)}
+            className={clsx(
+              "p-1.5 rounded-lg transition-colors",
+              isChallenged ? "text-blue-600 bg-blue-50 dark:bg-blue-900/20" : "text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800"
+            )}
+            title={isChallenged ? "Remove from Challenge" : "Add to Challenge"}
+          >
+            <Fingerprint size={16} className={isChallenged ? "animate-pulse" : ""} />
+          </button>
           <button 
             onClick={handleRestore}
             disabled={isDeleting}

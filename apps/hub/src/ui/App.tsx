@@ -28,7 +28,7 @@ import { BuildProgress } from './components/BuildProgress';
 import { IdeaCard } from './components/IdeaCard';
 import { TargetedResearchPanel } from './components/TargetedResearchPanel';
 import BatchBuildPanel from './components/BatchBuildPanel';
-import { LayoutGrid, History, Calendar, CheckCircle2, Save, Trash2, X, AlertCircle, Loader2, Search, SortAsc, BookOpen, BrainCircuit, Archive, Crosshair, ChevronDown, ChevronRight, Package } from 'lucide-react';
+import { LayoutGrid, History, Calendar, CheckCircle2, Save, Trash2, X, AlertCircle, Loader2, Search, SortAsc, BookOpen, BrainCircuit, Archive, Crosshair, ChevronDown, ChevronRight, Package, Trophy, Zap, Flame, Rocket } from 'lucide-react';
 import { clsx } from 'clsx';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -79,6 +79,9 @@ export function App() {
   const [fbOpen, setFbOpen] = useState(false);
   const [fbDate, setFbDate] = useState<string | undefined>(undefined);
 
+  // Challenge Area State
+  const [challengeDates, setChallengeDates] = useState<Set<string>>(new Set());
+
   // Lab State
   const [ideas, setIdeas] = useState<Idea[]>([]);
   const [trendsReport, setTrendsReport] = useState<string>('');
@@ -114,6 +117,16 @@ export function App() {
   useEffect(() => {
     (async () => {
       try {
+        // Load Challenge Dates
+        const stored = localStorage.getItem('challenge_dates');
+        if (stored) {
+          try {
+            setChallengeDates(new Set(JSON.parse(stored)));
+          } catch (e) {
+            console.error('Failed to parse challenge_dates', e);
+          }
+        }
+
         const m = await fetchManifest();
         const list = Array.isArray(m.entries) ? m.entries : [];
         setEntries(list);
@@ -137,6 +150,21 @@ export function App() {
       }
     })();
   }, []);
+
+  const toggleChallenge = (date: string) => {
+    setChallengeDates(prev => {
+      const next = new Set(prev);
+      if (next.has(date)) {
+        next.delete(date);
+        showToast('已从挑战区移除');
+      } else {
+        next.add(date);
+        showToast('已加入挑战！⚡️');
+      }
+      localStorage.setItem('challenge_dates', JSON.stringify(Array.from(next)));
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (activeTab === 'lab') {
@@ -327,6 +355,11 @@ export function App() {
   const historyEntries = useMemo(
     () => sortedEntries.filter((e) => !String(e.date || '').startsWith(todayKey)),
     [sortedEntries, todayKey]
+  );
+
+  const challengeEntries = useMemo(
+    () => sortedEntries.filter((e) => challengeDates.has(e.date)),
+    [sortedEntries, challengeDates]
   );
 
   const filteredIdeas = useMemo(() => {
@@ -573,6 +606,64 @@ export function App() {
       <main className="max-w-[1200px] mx-auto px-4 md:px-8">
         {activeTab === 'hub' ? (
           <div className="space-y-16">
+            {challengeEntries.length > 0 && (
+              <section className="relative space-y-6 p-8 rounded-[40px] bg-gradient-to-br from-blue-600 via-indigo-600 to-purple-700 overflow-hidden shadow-2xl shadow-blue-500/20 group">
+                {/* Dynamic Background Elements */}
+                <div className="absolute inset-0 overflow-hidden pointer-events-none">
+                  <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-white/10 rounded-full blur-[100px] animate-pulse" />
+                  <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-blue-400/20 rounded-full blur-[100px] animate-bounce" style={{ animationDuration: '8s' }} />
+                  <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[120%] h-[120%] opacity-10">
+                    <div className="w-full h-full bg-[radial-gradient(circle_at_center,_white_1px,_transparent_1px)] bg-[length:24px_24px] animate-[spin_60s_linear_infinite]" />
+                  </div>
+                </div>
+
+                <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/10 pb-6 mb-6">
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-3">
+                      <div className="p-2.5 rounded-[18px] bg-white text-blue-600 shadow-xl shadow-white/20 animate-bounce">
+                        <Trophy size={24} />
+                      </div>
+                      <h2 className="text-2xl sm:text-3xl font-black italic tracking-tighter text-white uppercase drop-shadow-lg">
+                        Prompt Challenge
+                      </h2>
+                    </div>
+                    <p className="text-blue-100 text-xs font-bold uppercase tracking-widest opacity-80 pl-1">
+                      当前活跃挑战 • 即刻复刻你的创意
+                    </p>
+                  </div>
+                  
+                  <div className="flex gap-2">
+                    <div className="px-4 py-2 rounded-2xl bg-white/10 backdrop-blur-md border border-white/10 flex items-center gap-2 text-white text-xs font-black italic">
+                      <Zap size={14} className="text-yellow-400 animate-pulse" />
+                      READY TO BUILD
+                    </div>
+                  </div>
+                </div>
+
+                <div className="relative grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+                  {challengeEntries.map((e, idx) => (
+                    <div 
+                      key={e.date} 
+                      className="relative transform hover:scale-[1.05] transition-all duration-500 animate-floating"
+                      style={{ animationDelay: `${idx * 0.2}s` }}
+                    >
+                      <div className="absolute -inset-1 bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-600 rounded-[32px] blur opacity-40 group-hover:opacity-100 transition duration-1000 group-hover:duration-200 animate-pulse"></div>
+                      <div className="relative bg-white dark:bg-[#1c1c1e] rounded-[32px] overflow-hidden animate-glow">
+                        <ProjectCard 
+                          entry={e} 
+                          feedback={feedbacks[e.date]} 
+                          onRateClick={openFeedback}
+                          onDelete={(d) => setEntries(prev => prev.filter(x => x.date !== d))}
+                          isChallenged={true}
+                          onToggleChallenge={toggleChallenge}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
             {todayEntries.length > 0 && (
               <section className="space-y-6">
                 <div className="flex items-center gap-2">
@@ -589,6 +680,8 @@ export function App() {
                       feedback={feedbacks[e.date]} 
                       onRateClick={openFeedback}
                       onDelete={(d) => setEntries(prev => prev.filter(x => x.date !== d))}
+                      isChallenged={challengeDates.has(e.date)}
+                      onToggleChallenge={toggleChallenge}
                     />
                   ))}
                 </div>
@@ -610,6 +703,8 @@ export function App() {
                     feedback={feedbacks[e.date]} 
                     onRateClick={openFeedback}
                     onDelete={(d) => setEntries(prev => prev.filter(x => x.date !== d))}
+                    isChallenged={challengeDates.has(e.date)}
+                    onToggleChallenge={toggleChallenge}
                   />
                 ))}
               </div>

@@ -10,7 +10,7 @@ import { handleIdeaGenerate } from './api_idea_generate.mjs';
 import { handleIdeaBacklog, handleIdeaBacklogAdd } from './api_idea_backlog.mjs';
 import { handleIdeaBacklogDelete } from './api_idea_backlog_delete.mjs';
 import { handleIdeaResearch } from './api_idea_research.mjs';
-import { handleIdeaPrioritizeAndExecute } from './api_idea_prioritize.mjs';
+import { handleIdeaPrioritizeAndExecute, handleIdeaRetryLast } from './api_idea_prioritize.mjs';
 import { handleIdeaFiltered, handleIdeaFilteredDelete } from './api_idea_filtered.mjs';
 import { handleIdeaFilteredRestore } from './api_idea_filtered_restore.mjs';
 import { handleIdeaRestore } from './api_idea_restore.mjs';
@@ -226,6 +226,16 @@ const server = http.createServer(async (req, res) => {
   if(url.pathname === '/api/idea-prioritize' && req.method === 'POST'){
     try{
       await handleIdeaPrioritizeAndExecute(req, res, { labRuntime: LAB_RUNTIME, labRoot: LAB_ROOT });
+    }catch(e){
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok:false, error: String(e?.message||e) }));
+    }
+    return;
+  }
+
+  if(url.pathname === '/api/idea-retry' && req.method === 'POST'){
+    try{
+      await handleIdeaRetryLast(req, res, { labRoot: LAB_ROOT });
     }catch(e){
       res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok:false, error: String(e?.message||e) }));
@@ -496,6 +506,13 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok:false, error: String(e?.message||e) }));
     }
+    return;
+  }
+
+  // API fallback: never let unknown /api routes fall through to SPA HTML.
+  if(url.pathname.startsWith('/api/')){
+    res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ ok:false, error: `Unknown API route: ${url.pathname}` }));
     return;
   }
 

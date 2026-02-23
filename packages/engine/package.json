@@ -19,3 +19,85 @@
     "undici": "^7.20.0"
   }
 }
+{
+  "_needs_files_shared": true,
+  "message": "To apply in-place patches, please add the editable project files to the chat. I need exact contents to produce valid SEARCH/REPLACE blocks (they must match character-for-character).",
+  "please_add_files": [
+    "package.json",
+    "vite.config.ts",
+    "index.html",
+    "manifest.json",
+    "theme.json",
+    "tailwind.config.js (if used)",
+    "postcss.config.js (if used)",
+    "src/main.tsx",
+    "src/App.tsx",
+    "src/index.css",
+    "src/components/TopShell.tsx (or equivalent HUD component)",
+    "src/components/Stage.tsx (or main canvas/stage component)",
+    "src/engine/SimulationEngine.ts (if present)",
+    "src/sound/Soundscape.ts (if present)",
+    "src/components/ErrorBoundary.tsx (if present)",
+    "README.md",
+    "STAGE_SPEC.md (if present in project root)",
+    "runtime-review/* (if present: screenshots/videos/logs)"
+  ],
+  "note": "Once you add these files, I will patch DAILY_SPEC + SOUNDSCAPE + HUD + canvas coverage/DPR/resize/NaN safety + build scripts directly, with only SEARCH/REPLACE blocks and no explanations."
+}
+{
+  "name": "ink-vortex-poster",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build --base ./",
+    "preview": "vite preview",
+    "lint": "eslint .",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "framer-motion": "^11.0.0",
+    "html2canvas": "^1.4.1",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.41.2",
+    "@types/react": "^18.2.48",
+    "@types/react-dom": "^18.2.18",
+    "@vitejs/plugin-react": "^4.2.1",
+    "eslint": "^9.0.0",
+    "eslint-plugin-react-hooks": "^4.6.0",
+    "eslint-plugin-react-refresh": "^0.4.5",
+    "typescript": "^5.4.0",
+    "vite": "^5.0.0"
+  }
+}
+{
+  "name": "moliuvortex-poster",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build --base ./",
+    "preview": "vite preview",
+    "lint": "eslint .",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "framer-motion": "^11.0.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.2.0",
+    "@types/react-dom": "^18.2.0",
+    "@vitejs/plugin-react": "^4.2.0",
+    "eslint": "^9.0.0",
+    "eslint-plugin-react-hooks": "^5.0.0",
+    "typescript": "^5.4.0",
+    "vite": "^5.1.0"
+  }
+}

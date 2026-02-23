@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { fetchBuildStatus, fetchStageArtifacts, abortIdeaGeneration, type BuildStatus, type StageArtifact } from '../../lib/api';
-import { Loader2, CheckCircle2, AlertCircle, XCircle, ListChecks } from 'lucide-react';
+import { fetchBuildStatus, fetchStageArtifacts, abortIdeaGeneration, retryIdeaGeneration, type BuildStatus, type StageArtifact } from '../../lib/api';
+import { Loader2, CheckCircle2, AlertCircle, XCircle, ListChecks, RotateCcw } from 'lucide-react';
 import { clsx } from 'clsx';
 
 export function BuildProgress() {
@@ -8,6 +8,7 @@ export function BuildProgress() {
   const [artifacts, setArtifacts] = useState<StageArtifact[]>([]);
   const [artifactOutId, setArtifactOutId] = useState<string | null>(null);
   const [isAborting, setIsAborting] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
   const [showStages, setShowStages] = useState(true);
 
   useEffect(() => {
@@ -91,6 +92,23 @@ export function BuildProgress() {
     }
   };
 
+  const handleRetry = async () => {
+    setIsRetrying(true);
+    try {
+      await retryIdeaGeneration();
+      setStatus((prev) => ({
+        ...(prev || { status: 'running' as const }),
+        status: 'running',
+        stage: 'retrying',
+        error: undefined,
+      }));
+    } catch (e) {
+      alert('Retry failed: ' + String(e));
+    } finally {
+      setIsRetrying(false);
+    }
+  };
+
   if (!status || status.status === 'idle') return null;
 
   return (
@@ -160,18 +178,37 @@ export function BuildProgress() {
           )}
         </div>
 
-        <button 
-          onClick={handleAbort}
-          disabled={isAborting}
-          className={clsx(
-            "p-1.5 sm:p-2 rounded-xl transition-colors disabled:opacity-50",
-            status.status === 'error' ? "hover:bg-red-100 dark:hover:bg-red-900/40 text-red-600" : "hover:bg-red-50 dark:hover:bg-red-900/20 text-red-500"
-          )}
-          title={status.status === 'error' ? "Dismiss error" : "Abort generation"}
-        >
-          {isAborting ? <Loader2 size={16} className="animate-spin" /> : 
-            status.status === 'error' ? <CheckCircle2 size={16} className="sm:size-[18px]" /> : <XCircle size={16} className="sm:size-[18px]" />}
-        </button>
+        {status.status === 'error' ? (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleRetry}
+              disabled={isRetrying}
+              className="px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl bg-red-600 text-white text-[10px] sm:text-xs font-bold uppercase tracking-wider hover:bg-red-700 transition-colors disabled:opacity-60 inline-flex items-center gap-1.5"
+              title="Retry build"
+            >
+              {isRetrying ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />}
+              <span>Retry</span>
+            </button>
+
+            <button
+              onClick={handleAbort}
+              disabled={isAborting}
+              className="p-1.5 sm:p-2 rounded-xl transition-colors disabled:opacity-50 hover:bg-red-100 dark:hover:bg-red-900/40 text-red-600"
+              title="Dismiss error"
+            >
+              {isAborting ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} className="sm:size-[18px]" />}
+            </button>
+          </div>
+        ) : (
+          <button 
+            onClick={handleAbort}
+            disabled={isAborting}
+            className="p-1.5 sm:p-2 rounded-xl transition-colors disabled:opacity-50 hover:bg-red-50 dark:hover:bg-red-900/20 text-red-500"
+            title="Abort generation"
+          >
+            {isAborting ? <Loader2 size={16} className="animate-spin" /> : <XCircle size={16} className="sm:size-[18px]" />}
+          </button>
+        )}
       </div>
     </div>
   );

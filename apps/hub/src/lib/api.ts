@@ -209,6 +209,24 @@ export async function abortIdeaGeneration(): Promise<void> {
   if (!j.ok) throw new Error(j.error || 'abort failed');
 }
 
+export async function retryIdeaGeneration(): Promise<void> {
+  const r = await fetch('/api/idea-retry', {
+    method: 'POST',
+  });
+  const text = await r.text();
+  let j: { ok?: boolean; error?: string } | null = null;
+
+  try {
+    j = text ? JSON.parse(text) : {};
+  } catch (_e) {
+    const preview = text.slice(0, 120).replace(/\s+/g, ' ');
+    throw new Error(`retry response is not JSON (HTTP ${r.status}): ${preview}`);
+  }
+
+  if (!r.ok) throw new Error(j?.error || `retry http ${r.status}`);
+  if (!j?.ok) throw new Error(j?.error || 'retry failed');
+}
+
 // ── Targeted Research ─────────────────────────────────────────
 
 export interface TargetedResearchOpts {

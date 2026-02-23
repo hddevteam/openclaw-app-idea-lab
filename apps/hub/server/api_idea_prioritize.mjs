@@ -10,6 +10,29 @@ export function getActiveGenerationProcess() {
   return activeGenerationProcess;
 }
 
+function spawnForcedExecution(labRoot) {
+  const scriptPath = path.join(labRoot, 'core', 'scripts', 'run_idle_job.sh');
+  console.log(`[Prioritize] Spawning forced execution: ${scriptPath} --force`);
+
+  if (activeGenerationProcess) {
+    try { process.kill(-activeGenerationProcess.pid, 'SIGTERM'); } catch (_e) { /* ignore */ }
+  }
+
+  const child = spawn(scriptPath, ['--force'], {
+    cwd: labRoot,
+    detached: true,
+    stdio: 'ignore',
+    env: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH}` }
+  });
+
+  activeGenerationProcess = child;
+  child.on('exit', () => {
+    if (activeGenerationProcess === child) activeGenerationProcess = null;
+  });
+
+  child.unref();
+}
+
 export async function handleIdeaPrioritizeAndExecute(req, res, { labRuntime, labRoot }){
   let body='';
   req.on('data', c => body += c);
@@ -39,29 +62,14 @@ export async function handleIdeaPrioritizeAndExecute(req, res, { labRuntime, lab
   });
 
   // 2. Spawn run_idle_job.sh --force in background
-  const scriptPath = path.join(labRoot, 'core', 'scripts', 'run_idle_job.sh');
-  console.log(`[Prioritize] Spawning forced execution: ${scriptPath} --force`);
-  
-  // Abort previous if exists
-  if (activeGenerationProcess) {
-    try { process.kill(-activeGenerationProcess.pid, 'SIGTERM'); } catch (_e) { /* ignore */ }
-  }
-
-  // Detach and ignore output to not block HTTP response
-  const child = spawn(scriptPath, ['--force'], {
-    cwd: labRoot,
-    detached: true,
-    stdio: 'ignore',
-    env: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH}` }
-  });
-
-  activeGenerationProcess = child;
-  child.on('exit', () => {
-    if (activeGenerationProcess === child) activeGenerationProcess = null;
-  });
-
-  child.unref();
+  spawnForcedExecution(labRoot);
 
   res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify({ ok: true, message: 'Prioritized and execution started' }));
+}
+
+export async function handleIdeaRetryLast(_req, res, { labRoot }) {
+  spawnForcedExecution(labRoot);
+  res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ ok: true, message: 'Retry started' }));
 }
