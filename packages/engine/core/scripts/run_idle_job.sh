@@ -85,7 +85,7 @@ else
   fi
 fi
 
-# refill backlog if low — use V2 Fun Pipeline (planner_research.mjs)
+# refill backlog if low — use job inspiration pipeline (process_job_inspiration.mjs)
 if [ -f "$PROJECT_ROOT/runtime/data/idea_backlog.json" ]; then
   # Count status safely under `set -euo pipefail`.
   # `grep` with no matches returns exit code 1, which can abort the script.
@@ -95,8 +95,8 @@ if [ -f "$PROJECT_ROOT/runtime/data/idea_backlog.json" ]; then
   log "backlog_new_status_count=$NEW_COUNT"
   # If there is at least 1 non-duplicate (not blocked) task, skip research to save budget.
   if [ "$NEW_COUNT" -lt 1 ]; then
-    log "action=refill_backlog_via_fun_pipeline"
-    node "$PROJECT_ROOT/core/modules/planner_research.mjs" 2>&1 | tee -a "$TRACE_LOG" || log "WARNING: fun pipeline failed"
+    log "action=refill_backlog_via_job_inspiration"
+    node "$PROJECT_ROOT/core/scripts/process_job_inspiration.mjs" 2>&1 | tee -a "$TRACE_LOG" || log "WARNING: job inspiration failed"
   fi
 fi
 
