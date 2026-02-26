@@ -58,6 +58,30 @@ const BUILD_PROMPT_MODE = String(process.env.DAILY_APP_LAB_BUILD_PROMPT_MODE || 
 const BUILD_STAGE_TIMEOUT_MS = Math.max(60_000, Number(process.env.DAILY_APP_LAB_BUILD_STAGE_TIMEOUT_MS || 60 * 60 * 1000));
 
 const STAGE_VALUES = /** @type {const} */ (['spec', 'build', 'review']);
+
+// Snapshot of the engine's own package.json, captured at startup.
+// Used to detect and restore when Aider accidentally writes to ../../package.json
+// from within an output subdirectory.
+let _enginePkgSnapshot = null;
+async function restoreEnginePackageJson(logFile) {
+  if (!_enginePkgSnapshot) return;
+  const pkgPath = path.join(ROOT, 'package.json');
+  try {
+    const current = await fs.readFile(pkgPath, 'utf8');
+    if (current !== _enginePkgSnapshot) {
+      await fs.writeFile(pkgPath, _enginePkgSnapshot);
+      await fs.appendFile(logFile,
+        'PATH_SAFETY: engine package.json was overwritten by aider — restored from startup snapshot.\n'
+      ).catch(() => {});
+    }
+  } catch {
+    // If the file is missing entirely, restore it
+    await fs.writeFile(pkgPath, _enginePkgSnapshot);
+    await fs.appendFile(logFile,
+      'PATH_SAFETY: engine package.json was missing — restored from startup snapshot.\n'
+    ).catch(() => {});
+  }
+}
 const STAGE_ARTIFACT_DIR = 'stage-artifacts';
 function parseStages(raw) {
   const defaultStages = ['spec', 'build', 'review'];
@@ -166,6 +190,9 @@ async function cleanupLeakedRootFiles({ rootDir, outDir, logFile }) {
   const removed = [];
   const root = path.resolve(rootDir);
   const out = path.resolve(outDir);
+
+  // Always restore engine's own package.json if Aider modified it
+  await restoreEnginePackageJson(logFile);
 
   const tryRemoveIfZeroByte = async (target) => {
     const abs = path.resolve(target);
@@ -688,6 +715,8 @@ async function buildWithSelfHealOnce({
       '--message', fixPrompt,
     ], { cwd: outDir, logFile, env: aiderEnv });
 
+    // Restore engine package.json in case Aider repair wrote to it
+    await restoreEnginePackageJson(logFile);
     // Reinstall in case repair introduced/changed dependencies
     await run('npm', ['--no-workspaces', 'install'], { cwd: outDir, logFile });
     await run('npm', ['--no-workspaces', 'run', 'build', '--', '--base', './'], { cwd: outDir, logFile });
@@ -716,6 +745,9 @@ async function writeBuildStatus(status, details = {}) {
 }
 
 async function main() {
+  // Snapshot engine's package.json before any Aider calls, for later restoration
+  _enginePkgSnapshot = await fs.readFile(path.join(ROOT, 'package.json'), 'utf8').catch(() => null);
+
   await fs.mkdir(DATA, { recursive: true });
   await fs.mkdir(OUTPUTS, { recursive: true });
   await fs.mkdir(LOGS, { recursive: true });
