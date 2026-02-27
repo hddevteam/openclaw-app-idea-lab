@@ -14,6 +14,27 @@ const QUEUE = path.join(DATA, 'idea_queue.json');
 const RAG_INDEX = path.join(DATA, 'rag_projects_index.json');
 
 const THRESH = Number(process.env.DAILY_APP_LAB_RAG_SIM_THRESHOLD || 0.72);
+const ALLOW_FUN = String(process.env.DAILY_APP_LAB_ALLOW_FUN || '').toLowerCase() === '1';
+
+function isFunIdeaCandidate(it) {
+  if (!it || typeof it !== 'object') return false;
+  if (String(it.generationMode || '').toLowerCase() === 'fun') return true;
+  if (it.shortVideoPack && typeof it.shortVideoPack === 'object') return true;
+
+  const tags = [
+    ...(Array.isArray(it.keywords) ? it.keywords : []),
+    ...(Array.isArray(it.tags) ? it.tags : []),
+    ...(Array.isArray(it.categories) ? it.categories : []),
+    String(it.ideaType || ''),
+    String(it.motif || ''),
+    String(it.mode || ''),
+    String(it.style || ''),
+    String(it.title || ''),
+    String(it.hudScenario || it.scenario || it.desc || it.description || ''),
+  ].join(' ').toLowerCase();
+
+  return /(\bfun\b|趣味|好玩|娱乐|小游戏|游戏|特效|解压|创意|viral|meme|toy|visual)/.test(tags);
+}
 
 function pickCandidate(items) {
   // Prefer new/ready ideas; tolerate renamed schemas.
@@ -22,16 +43,19 @@ function pickCandidate(items) {
     return !['implemented','blocked','done','archived','filtered'].includes(st);
   });
 
+  // Default: skip fun-category ideas unless explicitly allowed
+  const filtered = ALLOW_FUN ? eligible : eligible.filter(it => !isFunIdeaCandidate(it));
+
   // Prioritize "implement-now" status
-  const priority = eligible.find(it => (it.status || '').toLowerCase() === 'implement-now');
+  const priority = filtered.find(it => (it.status || '').toLowerCase() === 'implement-now');
   if (priority) {
     console.log('backlog_pick_pm: found priority item (implement-now)');
     return priority;
   }
 
   // lowest failures first
-  eligible.sort((a,b)=>(a.failures||0)-(b.failures||0));
-  return eligible[0] || null;
+  filtered.sort((a,b)=>(a.failures||0)-(b.failures||0));
+  return filtered[0] || null;
 }
 
 async function main() {

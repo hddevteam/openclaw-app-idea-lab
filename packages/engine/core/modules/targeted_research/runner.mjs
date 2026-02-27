@@ -64,11 +64,22 @@ async function targetedPlanPhase(providers, ctx) {
   你需要围绕以下主题进行深度调研：
   主题：${topic}
 
-  任务：生成 ${queryCount} 个精准的搜索查询，用于发现与该主题相关的：
-  1. 技术现状 / 已有解决方案 / 竞品
-  2. 竞品的痛点 / 用户抱怨
-  3. 跨界交互灵感（其他领域的类似问题是怎么解决的）
-  4. 垂直领域的边缘 Case（非显而易见的用户场景）
+  关键要求（避免重复造轮子）：
+  - 必须优先查清楚该工种/流程在「平台端（Web/SaaS/管理后台）」与「客户端（iOS/Android/小程序/桌面端）」是否已有成熟数字化方案。
+  - 如果现有方案已经完整覆盖，则后续 ideation 必须转为：小切口补位（edge case）、更低成本（local-first/无账号）、更强交互（可视化/批处理）、或更好的“最后一公里”。
+
+  任务：生成 ${queryCount} 个精准搜索查询，用于发现：
+  1) 现有解决方案/竞品（分别覆盖平台端 + 客户端）
+  2) 竞品痛点/吐槽/负面评价（尤其是“太重/太贵/太复杂/要登录/要上云/不适合一线现场”）
+  3) 行业工作流拆解与高频任务（找到最值得数字化的 1-2 个子流程）
+  4) 边缘 case 与线下场景（网络差、多人协作、临时任务、隐私敏感、跨设备）
+  5) 替代解法（开源/轻量工具/表格/WhatsApp/飞书/Notion 等被迫替代）
+
+  查询写法建议（务必覆盖）：
+  - “${topic} SaaS 平台 竞品 / alternative / pricing / features”
+  - “${topic} app iOS Android 小程序”
+  - “${topic} 软件 用户吐槽 / 评价 / 缺点 / pain points”
+  - “${topic} workflow checklist template / SOP / 标准流程”
 
   ${langInstruction}
 
@@ -144,13 +155,18 @@ async function targetedIdeatePhase(researchContext, planMeta, providers, ctx) {
 
   ${perspectiveBlock}
 
-  基于以上调研上下文和需求锚点，生成 ${targetCount} 个 Micro-App idea。
+    基于以上调研上下文和需求锚点，生成 ${targetCount} 个 Micro-App idea。
 
-  每个 idea 必须符合：
-  1. 无后端、无登录、React+Tailwind 60分钟内可构建
-  2. 使用本地 Mock 数据或浏览器 API
-  3. hudScenario 必须指明具体人群（如"婚庆摄影师"）
-  4. 每个 idea 附带 perspectiveTags 和 challengesOriginal 字段
+    每个 idea 必须符合：
+    1) 无后端、无登录、React+Tailwind 60分钟内可构建
+    2) 使用本地 Mock 数据或浏览器 API
+    3) hudScenario 必须指明具体人群（如"婚庆摄影师"）
+    4) 每个 idea 附带 perspectiveTags 和 challengesOriginal 字段
+    5) 【避免重复造轮子】必须显式列出“现有数字化方案”并说明差异化：
+      - existingSolutions.platform: 平台端（Web/SaaS/后台）已有方案（最多 3 条）
+      - existingSolutions.client: 客户端（iOS/Android/小程序/桌面端）已有方案（最多 3 条）
+      - overlapAssessment: 一句话判断现有方案是否已覆盖（"已覆盖"/"部分覆盖"/"未覆盖"）
+      - differentiation: 本 idea 的不可替代优势（必须具体到一个子流程/edge case/交互/成本）
 
   Return JSON ONLY:
   [
@@ -165,7 +181,13 @@ async function targetedIdeatePhase(researchContext, planMeta, providers, ctx) {
       "complexityBudget": {"minutes": 60, "screens": 2, "interactions": 3},
       "sources": [{"title": "...", "url": "..."}],
       "perspectiveTags": ["scope:mvp", "user:wedding-photographer", "interaction:visual"],
-      "challengesOriginal": "对原始需求的隐含挑战说明"
+      "challengesOriginal": "对原始需求的隐含挑战说明",
+      "existingSolutions": {
+        "platform": ["..."],
+        "client": ["..."]
+      },
+      "overlapAssessment": "已覆盖|部分覆盖|未覆盖",
+      "differentiation": "一句话说明为什么不是重复造轮子"
     }
   ]
   `;
@@ -185,6 +207,16 @@ async function targetedIdeatePhase(researchContext, planMeta, providers, ctx) {
       // Normalize perspective tags (failsafe: empty array if LLM didn't provide)
       idea.perspectiveTags = parsePerspectiveTags(raw.perspectiveTags);
       idea.challengesOriginal = String(raw.challengesOriginal || '').trim();
+
+      // Wheel-avoidance fields (optional, but encouraged)
+      if (raw.existingSolutions && typeof raw.existingSolutions === 'object') {
+        idea.existingSolutions = {
+          platform: Array.isArray(raw.existingSolutions.platform) ? raw.existingSolutions.platform.map(String).filter(Boolean).slice(0, 3) : [],
+          client: Array.isArray(raw.existingSolutions.client) ? raw.existingSolutions.client.map(String).filter(Boolean).slice(0, 3) : [],
+        };
+      }
+      if (raw.overlapAssessment) idea.overlapAssessment = String(raw.overlapAssessment).trim();
+      if (raw.differentiation) idea.differentiation = String(raw.differentiation).trim();
 
       return idea;
     }).filter(Boolean);

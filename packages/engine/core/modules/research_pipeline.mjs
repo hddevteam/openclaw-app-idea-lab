@@ -120,6 +120,9 @@ export async function defaultCritiquePhase(candidateIdeas, providers, ctx) {
     hudScenario: idea.hudScenario,
     keywords: idea.keywords,
     coreInteractions: idea.coreInteractions,
+    existingSolutions: idea.existingSolutions || null,
+    overlapAssessment: idea.overlapAssessment || null,
+    differentiation: idea.differentiation || null,
   }));
 
   const prompt = `
@@ -131,6 +134,13 @@ export async function defaultCritiquePhase(candidateIdeas, providers, ctx) {
   2. **feasibility**: buildable in React+Tailwind 60m, no backend? (0=impossible, 10=trivial)
   3. **coverage**: explores a different domain/interaction from others? (0=redundant, 10=unique gap)
   4. **risk**: likelihood of build failure (0=safe, 10=very risky)
+
+  Anti-duplication (avoid reinventing the wheel):
+  - If the idea is clearly covered by mainstream existing solutions (especially when overlapAssessment is "已覆盖" and differentiation is vague), then:
+    - novelty ≤ 2
+    - coverage ≤ 3
+    - risk ≥ 7
+  - If overlapAssessment is "部分覆盖" but differentiation is specific (edge case / local-first / last-mile / better interaction), score normally.
 
   Tech feasibility:
   - Needs native APIs/backend → feasibility = 0
