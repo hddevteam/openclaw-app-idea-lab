@@ -109,14 +109,11 @@ export async function handleIdeaGenerate(req, res, { labRuntime, labRoot }){
   const styles = Array.isArray(input.styles) ? input.styles.join(', ') : 'Tactile';
   const form = input.form || 'ui-template';
   const categoryList = Array.isArray(input.categories) ? input.categories.map(c => String(c).toLowerCase()) : [];
-  const styleList = Array.isArray(input.styles) ? input.styles.map(s => String(s).toLowerCase()) : [];
-  const tagList = Array.isArray(input.tags) ? input.tags.map(t => String(t).toLowerCase()) : [];
-  const isFunMode =
-    input.funMode === true ||
-    categoryList.includes('games') ||
-    tagList.includes('fun') ||
-    styleList.includes('gamified') ||
-    styleList.includes('physics');
+  // Fun mode must be explicit to avoid accidental drift into game/vfx ideas.
+  // - Explicit: input.funMode === true
+  // - Or: user intentionally selected Games category
+  // NOTE: styles/tags are NOT trusted as fun-mode toggles.
+  const isFunMode = input.funMode === true || categoryList.includes('games');
 
   await eventLog.emit('idea_generate.start', { runId, count, want, strictness, categories, styles, form, isFunMode });
 
@@ -184,6 +181,10 @@ ${audienceGuidance.workflowText}`;
     ? 'Choose ONE preset: vibrant (bright, energetic), creative (deep purple, magic), tech (slate, cyber, data)'
     : 'Choose ONE preset: professional (clean, biz), tech (slate, cyber, data), nature (sage, organic), vibrant (bright, energetic), creative (deep purple, magic), minimal (monochrome, zen)';
 
+  const diversityDomainsHint = isFunMode
+    ? 'food-bev, construction, agriculture, beauty, logistics, retail, parenting, education, fitness, music, content-creation, finance, health, crafts, pet-care, real-estate, game, productivity, design, dev-tools, social'
+    : 'retail, logistics, field-ops, customer-service, sales-ops, procurement, finance-ops, hr-training, compliance, quality, facilities, education, healthcare-ops, content-ops, productivity, analytics, dev-tools';
+
   const prompt = `You are a product planner for Daily App Lab.
 
 IMPORTANT: Output MUST be written in ${LANG}, except URLs.
@@ -213,7 +214,7 @@ ${workflowRuleBlock}
 ${scenarioRule}
 
 - DIVERSITY REQUIREMENT:
-  - Cover at least 5 DIFFERENT domains from: food-bev, construction, agriculture, beauty, logistics, retail, parenting, education, fitness, music, content-creation, finance, health, crafts, pet-care, real-estate, game, productivity, design, dev-tools, social.
+  - Cover at least 5 DIFFERENT domains from: ${diversityDomainsHint}.
   - Use at least 4 DIFFERENT interaction primitives from: drag-drop, swipe, pinch-zoom, long-press, slider, toggle, canvas-draw, timeline, card-stack, sort-filter, scroll-reveal, gesture-ring, shake, voice-input, camera-feed, tap-counter.
   - NO TWO ideas should share the same primary interaction AND domain.
 - MOBILE USABILITY CRITICAL:
@@ -337,6 +338,14 @@ Return ONLY valid JSON with schema (all string fields must be in ${LANG}):
 
   const accepted = review.accepted;
   const rejected = review.rejected;
+
+  // Mark the generation mode explicitly for downstream pipeline decisions.
+  for (const idea of accepted) {
+    idea.generationMode = isFunMode ? 'fun' : 'work';
+  }
+  for (const idea of rejected) {
+    idea.generationMode = isFunMode ? 'fun' : 'work';
+  }
 
   // *** Diversity-aware selection: pick top `want` ensuring coverage ***
   const finalAccepted = accepted.slice(0, want);

@@ -768,10 +768,20 @@ async function main() {
   const ideaId = idea?.id;
 
   // --- Idea Type Detection ---
-  // Detect idea type for prompt customization (effect / game / wildcard)
-  const ideaType = idea?.ideaType || classifyIdeaTypeFromText(title, scenario, idea?.keywords);
-  const isVisualApp = ideaType === 'effect' || ideaType === 'game';
+  // Detect idea type for prompt customization (effect / game / wildcard).
+  // IMPORTANT: Only infer effect/game for explicit fun ideas; work ideas should not be
+  // auto-routed into visual-toy scaffolding just because they mention "visual"/"canvas".
+  const explicitIdeaType = String(idea?.ideaType || '').toLowerCase().trim();
+  const funSignal =
+    String(idea?.generationMode || '').toLowerCase() === 'fun' ||
+    (idea?.shortVideoPack && typeof idea.shortVideoPack === 'object');
+
+  const ideaType = explicitIdeaType || (funSignal
+    ? classifyIdeaTypeFromText(title, scenario, idea?.keywords)
+    : 'wildcard');
+
   const isFunMode = isFunIdea(idea, ideaType, scenario);
+  const isVisualApp = isFunMode && (ideaType === 'effect' || ideaType === 'game');
 
   // Generate and save theme based on agent preference or semantics
   const requestedPreset = idea?.visualTheme || guessPreset(title, scenario);

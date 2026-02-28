@@ -38,7 +38,23 @@ const RAG_INDEX = path.join(DATA, 'rag_projects_index.json');
 const JOBS_TAXONOMY = path.join(DATA, 'jobs_taxonomy.json');
 
 const LANG = process.env.DAILY_APP_LAB_LANG || 'zh-CN';
-const FUN_TARGET_COUNT = Math.max(5, Number(process.env.DAILY_APP_LAB_FUN_TARGET_COUNT || 5));
+// Strategy switch:
+// - work (default): digital transformation / workflow-first micro tools
+// - fun: visual toys / games / shareable effects
+const STRATEGY = String(process.env.DAILY_APP_LAB_STRATEGY || 'work').toLowerCase();
+const IS_FUN_STRATEGY = STRATEGY === 'fun';
+
+// Target count per run
+const TARGET_COUNT = Math.max(
+  5,
+  Number(
+    process.env.DAILY_APP_LAB_TARGET_COUNT ||
+      (IS_FUN_STRATEGY ? process.env.DAILY_APP_LAB_FUN_TARGET_COUNT : 8) ||
+      (IS_FUN_STRATEGY ? 5 : 8)
+  )
+);
+
+// Fun strategy threshold (unused in work strategy)
 const VIRAL_THRESHOLD = Number(process.env.DAILY_APP_LAB_VIRAL_THRESHOLD || 7.5);
 
 const normalizeInteractionLabel = (s = '') => String(s).split(/[：:]/)[0].trim().toLowerCase();
@@ -55,6 +71,10 @@ function classifyIdeaType(idea) {
 
 function buildStructureFingerprint(idea) {
   const interactions = (idea?.coreInteractions || []).map(normalizeInteractionLabel).filter(Boolean).slice(0, 3).sort();
+  if (!IS_FUN_STRATEGY) {
+    const domains = (idea?.keywords || []).map((k) => String(k).toLowerCase()).filter(Boolean).slice(0, 2).sort();
+    return `work|${domains.join('+')}|${interactions.join('+')}`;
+  }
   const type = classifyIdeaType(idea);
   return `${type}|${interactions.join('+')}`;
 }
@@ -109,17 +129,34 @@ function attachIdeaEnhancements(idea, scoreCard) {
   const motif = pickMotif(idea);
   const feasibility = passFeasibilityGate(idea);
 
-  return {
+  if (IS_FUN_STRATEGY) {
+    return {
+      ...idea,
+      generationMode: 'fun',
+      ideaType: type,
+      structureFingerprint: fingerprint,
+      motif,
+      viralScore: scoreCard?.viralScore ?? 0,
+      viralBreakdown: scoreCard?.viralBreakdown ?? null,
+      feasibilityGate: feasibility,
+      shortVideoPack: buildShortVideoPack(idea),
+    };
+  }
+
+  // Work strategy: keep the idea lean and explicitly mark it as non-fun.
+  // IMPORTANT: Remove any fun-related fields that could trigger downstream fun detection.
+  const next = {
     ...idea,
-    generationMode: 'fun',
-    ideaType: type,
-    structureFingerprint: fingerprint,
-    motif,
-    viralScore: scoreCard?.viralScore ?? 0,
-    viralBreakdown: scoreCard?.viralBreakdown ?? null,
+    generationMode: 'work',
     feasibilityGate: feasibility,
-    shortVideoPack: buildShortVideoPack(idea),
   };
+  delete next.shortVideoPack;
+  delete next.viralScore;
+  delete next.viralBreakdown;
+  delete next.motif;
+  delete next.structureFingerprint;
+  delete next.ideaType;
+  return next;
 }
 
 function getRecentAntiRepeatSignals(ideas = []) {
@@ -206,7 +243,8 @@ async function v2PlanPhase(providers, ctx) {
     taxonomyContext = tax.domains.map(d => `- ${d.name} (${d.nameEn}): ${d.jobs.map(j => j.title).join(', ')}`).join('\n');
   } catch { /* ignore */ }
 
-  const prompt = `
+  const prompt = IS_FUN_STRATEGY
+    ? `
   ${previousTrends}
 
   Current Live Job Taxonomy:
@@ -224,6 +262,40 @@ async function v2PlanPhase(providers, ctx) {
   STEP 2 – Generate 8 search queries:
   - 4 queries in English (targeting: CodePen trends, ShaderToy, itch.io small games, mobile visual effects, "useless" but fun websites)
   - 4 queries in ${LANG} (targeting: 趣味小工具, 解压神器, 创意交互, 视觉特效)
+  - Ensure queries do NOT repeat themes from "RECENT TRENDS ANALYZED YESTERDAY"
+
+  STEP 3 – Output a diversity plan.
+
+  Output JSON ONLY:
+  {
+    "diversityPlan": {
+      "targetCount": 8,
+      "minDomains": 5,
+      "minInteractions": 4,
+      "underrepresentedDomains": ["domain1", "domain2", ...],
+      "underrepresentedInteractions": ["interaction1", ...]
+    },
+    "queries": ["query1", "query2", ...]
+  }
+  `
+    : `
+  ${previousTrends}
+
+  Current Live Job Taxonomy:
+  ${taxonomyContext}
+
+  Current backlog keyword distribution: [${[...new Set(existingKeywords)].slice(0, 30).join(', ')}]
+
+  Task: Create A DIVERSITY PLAN and search queries for discovering WORKFLOW-FIRST, DIGITAL TRANSFORMATION micro-app ideas.
+
+  STEP 1 – Diversity Assessment (Work Mode):
+  - Focus on practical scenarios: frontline operations, on-site checklists, light CRM, SOP cards, inventory/dispatch, compliance logs, finance mini-flows, training/coaching, customer follow-ups.
+  - Identify missing interaction primitives from [drag-drop, swipe, pinch-zoom, long-press, slider, toggle, canvas-draw, timeline, card-stack, sort-filter, scroll-reveal, gesture-ring, voice-input, camera-feed].
+  - CRITICAL: Prioritize ROI, adoption friction, and clear output/export over entertainment.
+
+  STEP 2 – Generate 8 search queries:
+  - 4 queries in English (targeting: internal tools, frontline productivity, SOP/checklist apps, micro workflow tools, ops dashboards)
+  - 4 queries in ${LANG} (targeting: 数字化转型 一线工具, 业务流程 提效 微应用, 现场巡检 轻量化, 运营SOP 工具)
   - Ensure queries do NOT repeat themes from "RECENT TRENDS ANALYZED YESTERDAY"
 
   STEP 3 – Output a diversity plan.
@@ -301,8 +373,10 @@ async function v2PlanPhase(providers, ctx) {
   }
 
   diversityPlan = normalizeDiversityPlan(diversityPlan);
-  diversityPlan.targetCount = FUN_TARGET_COUNT;
-  diversityPlan.funQuota = { effect: 2, game: 2, wildcard: 1 };
+  diversityPlan.targetCount = TARGET_COUNT;
+  if (IS_FUN_STRATEGY) {
+    diversityPlan.funQuota = { effect: 2, game: 2, wildcard: 1 };
+  }
 
   try {
     const backlog = await store.readJson(BACKLOG, { ideas: [] });
@@ -329,7 +403,8 @@ async function v2IdeatePhase(researchContext, planMeta, providers, ctx) {
 
   const targetCount = Math.ceil((planMeta.targetCount || 8) * 1.6); // generate 1.6x for selection (keep output manageable for LLM)
 
-  const prompt = `
+  const prompt = IS_FUN_STRATEGY
+    ? `
   Context from Global & Local App Research:
   ${researchContext.slice(0, 10000)}
 
@@ -379,6 +454,44 @@ async function v2IdeatePhase(researchContext, planMeta, providers, ctx) {
       }
     }
   ]
+  `
+    : `
+  Context from Global & Local App Research:
+  ${researchContext.slice(0, 10000)}
+
+  Diversity Requirements:
+  - Generate ${targetCount} "Work Micro-App" ideas (we'll select the best half later)
+  - Focus: digital transformation, frontline workflow, ops enablement, compliance, reporting, training.
+  - MUST use at least ${planMeta.minInteractions || 4} DIFFERENT interaction primitives.
+
+  IMPORTANT: All fields in the resulting JSON MUST be written in ${LANG}.
+
+  Philosophy: "Workflow-First, Low Friction, Clear Output".
+
+  Hard Constraints:
+  1. NO Login, NO Backend, NO Paid Keys.
+  2. Must be buildable in React+Tailwind in < 60 mins.
+  3. Use local mock data or browser APIs (localStorage, IndexedDB, File export, camera capture, voice input).
+  4. Each idea MUST have a concrete output users can export/copy (CSV/JSON/PDF-like text/Checklist/Label).
+  5. Avoid entertainment framing. DO NOT propose games, visual effects toys, decompression apps.
+  6. The hudScenario MUST be a real work moment with a specific persona (not generic "用户").
+  7. DO NOT add leading labels or prefixes inside hudScenario (e.g. "详细描述：", "Scenario:", "场景：").
+
+  Return JSON ONLY:
+  [
+    {
+      "title": "...",
+      "hudScenario": "[具体角色] 在 [具体场景] 用它来 [完成任务] 并得到 [可复制/可导出的结果]",
+      "targetPersona": "具体角色，如'门店店长'/'仓配调度'/'现场巡检员'/'客服班长'",
+      "output": "可复制/可导出结果（示例：一段可粘贴的清单/一个可下载的CSV）",
+      "coreInteractions": ["描述性步骤1", "描述性步骤2", "描述性步骤3"],
+      "selfHealing": ["异常输入兜底方案1", "离线/断网兜底方案2", "错误提示与重试方案3"],
+      "keywords": ["domain1", "domain2"],
+      "mockDataStrategy": "详细的本地 Mock/示例数据方案",
+      "complexityBudget": {"minutes": 60, "screens": 2, "interactions": 3},
+      "sources": [{"title": "source", "url": "..."}]
+    }
+  ]
   `;
 
   const result = await callWithRetry(
@@ -401,18 +514,20 @@ async function v2CritiquePhase(candidateIdeas, providers, ctx) {
   const { llm } = providers;
   const { eventLog, runId, logDir, lang = 'zh-CN' } = ctx;
 
-  console.log(`[V2:Critique] Evaluating ${candidateIdeas.length} fun candidates...`);
+  console.log(`[V2:Critique] Evaluating ${candidateIdeas.length} ${IS_FUN_STRATEGY ? 'fun' : 'work'} candidates...`);
 
   const ideasForReview = candidateIdeas.map((idea, i) => ({
     idx: i,
     title: idea.title,
     hudScenario: idea.hudScenario,
+    targetPersona: idea.targetPersona,
     keywords: idea.keywords,
     coreInteractions: idea.coreInteractions,
-    ideaType: classifyIdeaType(idea),
+    ideaType: IS_FUN_STRATEGY ? classifyIdeaType(idea) : undefined,
   }));
 
-  const prompt = `
+  const prompt = IS_FUN_STRATEGY
+    ? `
   Review these ${candidateIdeas.length} fun app idea candidates:
   ${JSON.stringify(ideasForReview, null, 1)}
 
@@ -440,6 +555,35 @@ async function v2CritiquePhase(candidateIdeas, providers, ctx) {
       "reason": "..."
     }
   ]
+  `
+    : `
+  Review these ${candidateIdeas.length} work micro-app idea candidates (digital transformation / workflow-first):
+  ${JSON.stringify(ideasForReview, null, 1)}
+
+  For each idea, output:
+  1) Scores (0-10): novelty, feasibility, businessValue, adoptionClarity, risk
+  2) feasibilityGate: pass/fail based on these rules:
+     - minutes <= 60
+     - has >=2 core interactions
+     - no required backend/login/external paid API
+
+  Notes:
+  - businessValue: expected ROI/time saved, correctness, compliance value, or throughput gains.
+  - adoptionClarity: persona specificity, clear output/export, and realistic workflow moment.
+
+  Output in ${lang}. JSON ONLY:
+  [
+    {
+      "ideaIdx": 0,
+      "novelty": 7,
+      "feasibility": 9,
+      "businessValue": 8,
+      "adoptionClarity": 8,
+      "risk": 2,
+      "feasibilityGate": "pass",
+      "reason": "..."
+    }
+  ]
   `;
 
   const result = await callWithRetry(
@@ -458,24 +602,32 @@ async function v2CritiquePhase(candidateIdeas, providers, ctx) {
         ideaId: candidateIdeas[idx].id,
         novelty: raw.novelty,
         feasibility: raw.feasibility,
-        coverage: raw.coverage,
+        coverage: IS_FUN_STRATEGY ? raw.coverage : (raw.businessValue ?? raw.value ?? raw.coverage),
         risk: raw.risk,
         reason: raw.reason,
       });
       computeTotalScore(card);
 
-      const hook3s = Math.max(0, Math.min(10, Number(raw.hook3s) || 0));
-      const playability20s = Math.max(0, Math.min(10, Number(raw.playability20s) || 0));
-      const shareability = Math.max(0, Math.min(10, Number(raw.shareability) || 0));
-      const recordability = Math.max(0, Math.min(10, Number(raw.recordability) || 0));
-      const viralScore = Number(((hook3s + playability20s + shareability + recordability) / 4).toFixed(2));
+      if (IS_FUN_STRATEGY) {
+        const hook3s = Math.max(0, Math.min(10, Number(raw.hook3s) || 0));
+        const playability20s = Math.max(0, Math.min(10, Number(raw.playability20s) || 0));
+        const shareability = Math.max(0, Math.min(10, Number(raw.shareability) || 0));
+        const recordability = Math.max(0, Math.min(10, Number(raw.recordability) || 0));
+        const viralScore = Number(((hook3s + playability20s + shareability + recordability) / 4).toFixed(2));
 
-      scoreCards.push({
-        ...card,
-        feasibilityGate: String(raw.feasibilityGate || '').toLowerCase() === 'pass' ? 'pass' : 'fail',
-        viralScore,
-        viralBreakdown: { hook3s, playability20s, shareability, recordability },
-      });
+        scoreCards.push({
+          ...card,
+          feasibilityGate: String(raw.feasibilityGate || '').toLowerCase() === 'pass' ? 'pass' : 'fail',
+          viralScore,
+          viralBreakdown: { hook3s, playability20s, shareability, recordability },
+        });
+      } else {
+        // Work strategy doesn't use viral scores.
+        scoreCards.push({
+          ...card,
+          feasibilityGate: String(raw.feasibilityGate || '').toLowerCase() === 'pass' ? 'pass' : 'fail',
+        });
+      }
     }
   }
 
@@ -486,15 +638,17 @@ async function v2CritiquePhase(candidateIdeas, providers, ctx) {
       scoreCards.push({
         ...base,
         feasibilityGate: passFeasibilityGate(idea).ok ? 'pass' : 'fail',
-        viralScore: 7,
-        viralBreakdown: { hook3s: 7, playability20s: 7, shareability: 7, recordability: 7 },
+        ...(IS_FUN_STRATEGY
+          ? { viralScore: 7, viralBreakdown: { hook3s: 7, playability20s: 7, shareability: 7, recordability: 7 } }
+          : {}),
       });
     }
   }
 
   scoreCards.sort((a, b) => {
-    const aMix = (a.totalScore * 0.6) + (a.viralScore * 0.4);
-    const bMix = (b.totalScore * 0.6) + (b.viralScore * 0.4);
+    if (!IS_FUN_STRATEGY) return b.totalScore - a.totalScore;
+    const aMix = (a.totalScore * 0.6) + ((a.viralScore || 0) * 0.4);
+    const bMix = (b.totalScore * 0.6) + ((b.viralScore || 0) * 0.4);
     return bMix - aMix;
   });
 
@@ -503,7 +657,7 @@ async function v2CritiquePhase(candidateIdeas, providers, ctx) {
       runId,
       evaluatedCount: scoreCards.length,
       topScore: scoreCards[0]?.totalScore,
-      topViral: scoreCards[0]?.viralScore,
+      topViral: IS_FUN_STRATEGY ? scoreCards[0]?.viralScore : null,
     });
   }
 
@@ -511,6 +665,85 @@ async function v2CritiquePhase(candidateIdeas, providers, ctx) {
 }
 
 function v2SelectionPhase(candidateIdeas, scoreCards, planMeta, _ctx) {
+  // ------------------------------------------------------------
+  // Work strategy selection: score-first with diversity minima.
+  // ------------------------------------------------------------
+  if (!IS_FUN_STRATEGY) {
+    const selectedIdeas = [];
+    const scoreMap = new Map(scoreCards.map(c => [c.ideaId, c]));
+    const usedDomains = new Set();
+    const usedInteractions = new Set();
+    const recentFingerprints = new Set(planMeta.recentFingerprints || []);
+
+    const targetCount = planMeta.targetCount || TARGET_COUNT;
+    const minDomains = planMeta.minDomains || 4;
+    const minInteractions = planMeta.minInteractions || 3;
+
+    const primaryDomain = (idea) => String((idea?.keywords || [])[0] || 'general').toLowerCase();
+    const primaryInteraction = (idea) => normalizeInteractionLabel((idea?.coreInteractions || [])[0] || '');
+
+    const sorted = [...candidateIdeas].sort((a, b) => {
+      const as = scoreMap.get(a.id);
+      const bs = scoreMap.get(b.id);
+      return (bs?.totalScore || 0) - (as?.totalScore || 0);
+    });
+
+    const trySelect = (idea, enforceDiversity = true) => {
+      if (selectedIdeas.length >= targetCount) return false;
+      const score = scoreMap.get(idea.id);
+      if (!score) return false;
+
+      const gate = passFeasibilityGate(idea);
+      if (!gate.ok) return false;
+      if ((score.feasibilityGate || 'fail') !== 'pass') return false;
+
+      const fingerprint = buildStructureFingerprint(idea);
+      if (recentFingerprints.has(fingerprint)) return false;
+
+      const dom = primaryDomain(idea);
+      const it = primaryInteraction(idea);
+
+      if (enforceDiversity) {
+        const needDomain = usedDomains.size < minDomains && !usedDomains.has(dom);
+        const needInteraction = usedInteractions.size < minInteractions && it && !usedInteractions.has(it);
+        const diversityOk = needDomain || needInteraction || (usedDomains.size >= minDomains && usedInteractions.size >= minInteractions);
+        if (!diversityOk) return false;
+      }
+
+      const enhanced = attachIdeaEnhancements(idea, score);
+      selectedIdeas.push({ ...enhanced, _score: score });
+      if (dom) usedDomains.add(dom);
+      if (it) usedInteractions.add(it);
+      recentFingerprints.add(fingerprint);
+      return true;
+    };
+
+    // Pass 1: fill while respecting diversity minima
+    for (const idea of sorted) {
+      if (selectedIdeas.length >= targetCount) break;
+      trySelect(idea, true);
+    }
+
+    // Pass 2: fill remaining slots without diversity constraint (but keep gates)
+    if (selectedIdeas.length < targetCount) {
+      for (const idea of sorted) {
+        if (selectedIdeas.length >= targetCount) break;
+        if (selectedIdeas.find(x => x.id === idea.id)) continue;
+        trySelect(idea, false);
+      }
+    }
+
+    console.log(`[V2:Select] ${selectedIdeas.length}/${candidateIdeas.length} selected (work strategy)`);
+    return {
+      selectedIdeas,
+      usedDomains: [...usedDomains],
+      usedInteractions: [...usedInteractions],
+    };
+  }
+
+  // ------------------------------------------------------------
+  // Fun strategy selection: original quota + viral gates.
+  // ------------------------------------------------------------
   const selectedIdeas = [];
   const scoreMap = new Map(scoreCards.map(c => [c.ideaId, c]));
   const usedDomains = new Set();
@@ -528,7 +761,7 @@ function v2SelectionPhase(candidateIdeas, scoreCards, planMeta, _ctx) {
     return bmix - amix;
   });
 
-  const targetCount = planMeta.targetCount || FUN_TARGET_COUNT;
+  const targetCount = planMeta.targetCount || TARGET_COUNT;
 
   const trySelect = (idea, strictQuota = true) => {
     if (selectedIdeas.length >= targetCount) return false;
@@ -642,7 +875,8 @@ function v2SelectionPhase(candidateIdeas, scoreCards, planMeta, _ctx) {
 
 async function v2SummarizePhase(researchContext, providers, _ctx) {
   console.log('[V2:Summarizer] Creating trends report...');
-  const prompt = `
+  const prompt = IS_FUN_STRATEGY
+    ? `
   Based on the following research context, generate a high-quality Markdown report highlighting the most interesting digital tool trends and opportunities for innovation.
   
   Research Context:
@@ -656,6 +890,22 @@ async function v2SummarizePhase(researchContext, providers, _ctx) {
   5. Suggest 2-3 "Wildcard" ideas that bridge unexpected categories.
   6. **CRITICAL: Include a "References & Sources" section at the end with [Title](URL) links for all major facts mentioned.**
   
+  Output ONLY the Markdown content.
+  `
+    : `
+  Based on the following research context, generate a high-quality Markdown report highlighting DIGITAL TRANSFORMATION trends and workflow opportunities.
+
+  Research Context:
+  ${researchContext.slice(0, 5000)}
+
+  Requirements:
+  1. Title should be "数字化转型趋势与机会".
+  2. Language MUST be ${LANG}.
+  3. Focus on "Work Micro-Apps" (frontline tools, ops enablement, compliance, reporting) and "Combinatorial Innovation".
+  4. Include 3-4 key trend pillars (e.g. field ops capture, SOP automation, lightweight analytics, training/quality loops).
+  5. Suggest 2-3 "Wildcard" ideas that bridge unexpected workflows but remain practical.
+  6. **CRITICAL: Include a "References & Sources" section at the end with [Title](URL) links for all major facts mentioned.**
+
   Output ONLY the Markdown content.
   `;
   return providers.llm.complete(prompt);
@@ -775,38 +1025,40 @@ async function v2PersistPhase(result, providers, ctx) {
     console.log(`[V2:Persist] Pipeline complete: +${added} ideas, ${skipped} deduped, ${usedDomains?.length || 0} domains covered`);
   });
 
-  // Weekly report (fun strategy)
-  try {
-    const weekly = summarizeWeeklyFun(backlogIdeasAfterSave);
-    const weeklyMd = [
-      '# Weekly Fun Generation Report',
-      '',
-      `- Generated At: ${weekly.generatedAt}`,
-      `- Last 7 Days Ideas: ${weekly.total}`,
-      '',
-      '## Type Mix',
-      `- Effect: ${weekly.byType.effect || 0}`,
-      `- Game: ${weekly.byType.game || 0}`,
-      `- Wildcard: ${weekly.byType.wildcard || 0}`,
-      '',
-      '## Top Interactions',
-      ...(weekly.topInteractions.length
-        ? weekly.topInteractions.map(([name, count]) => `- ${name}: ${count}`)
-        : ['- (none)']),
-      '',
-      '## Top Viral Ideas',
-      ...(weekly.topIdeas.length
-        ? weekly.topIdeas.map((x, idx) => `${idx + 1}. ${x.title} (viral=${x.viralScore})`)
-        : ['- (none)']),
-      '',
-      '## Next Week Suggestion',
-      '- Keep baseline ratio: 2 Effects + 2 Games + 1 Wildcard.',
-      '- If game count underperforms by viral score, shift to 3 Effects + 1 Game + 1 Wildcard.',
-    ].join('\n');
+  // Weekly report (fun strategy only)
+  if (IS_FUN_STRATEGY) {
+    try {
+      const weekly = summarizeWeeklyFun(backlogIdeasAfterSave);
+      const weeklyMd = [
+        '# Weekly Fun Generation Report',
+        '',
+        `- Generated At: ${weekly.generatedAt}`,
+        `- Last 7 Days Ideas: ${weekly.total}`,
+        '',
+        '## Type Mix',
+        `- Effect: ${weekly.byType.effect || 0}`,
+        `- Game: ${weekly.byType.game || 0}`,
+        `- Wildcard: ${weekly.byType.wildcard || 0}`,
+        '',
+        '## Top Interactions',
+        ...(weekly.topInteractions.length
+          ? weekly.topInteractions.map(([name, count]) => `- ${name}: ${count}`)
+          : ['- (none)']),
+        '',
+        '## Top Viral Ideas',
+        ...(weekly.topIdeas.length
+          ? weekly.topIdeas.map((x, idx) => `${idx + 1}. ${x.title} (viral=${x.viralScore})`)
+          : ['- (none)']),
+        '',
+        '## Next Week Suggestion',
+        '- Keep baseline ratio: 2 Effects + 2 Games + 1 Wildcard.',
+        '- If game count underperforms by viral score, shift to 3 Effects + 1 Game + 1 Wildcard.',
+      ].join('\n');
 
-    await store.writeText(path.join(DATA, 'fun_weekly_report.md'), weeklyMd);
-  } catch (e) {
-    console.warn(`[V2:Persist] Failed to write weekly report: ${e.message}`);
+      await store.writeText(path.join(DATA, 'fun_weekly_report.md'), weeklyMd);
+    } catch (e) {
+      console.warn(`[V2:Persist] Failed to write weekly report: ${e.message}`);
+    }
   }
 }
 
@@ -849,9 +1101,12 @@ async function main() {
           console.log('\n========== DRY-RUN RESULTS ==========\n');
           console.log(`Candidates generated: ${result.candidateIdeas?.length || 0}`);
           console.log(`Score cards: ${scoreCards.length}`);
-          console.log(`Selected: ${selectedIdeas.length} / target ${planMeta.targetCount || FUN_TARGET_COUNT}`);
-          console.log(`Quota plan: ${JSON.stringify(planMeta.funQuota || {})}`);
-          console.log(`Viral threshold: ${VIRAL_THRESHOLD}`);
+          console.log(`Selected: ${selectedIdeas.length} / target ${planMeta.targetCount || TARGET_COUNT}`);
+          console.log(`Strategy: ${IS_FUN_STRATEGY ? 'fun' : 'work'}`);
+          if (IS_FUN_STRATEGY) {
+            console.log(`Quota plan: ${JSON.stringify(planMeta.funQuota || {})}`);
+            console.log(`Viral threshold: ${VIRAL_THRESHOLD}`);
+          }
           console.log('');
 
           for (const idea of selectedIdeas) {
@@ -869,7 +1124,11 @@ async function main() {
           }
 
           if (selectedIdeas.length === 0) {
-            console.warn('WARNING: No ideas passed all gates — consider lowering DAILY_APP_LAB_VIRAL_THRESHOLD.');
+            console.warn(
+              IS_FUN_STRATEGY
+                ? 'WARNING: No ideas passed all gates — consider lowering DAILY_APP_LAB_VIRAL_THRESHOLD.'
+                : 'WARNING: No ideas passed all gates — consider relaxing feasibility constraints or adjusting prompts.'
+            );
           }
 
           console.log('========== END DRY-RUN (nothing written) ==========\n');
