@@ -1,6 +1,7 @@
 const translations = {
     en: {
         title: "OpenClaw App Idea Lab",
+        pageTitle: "AI App Idea Research & Prototyping | OpenClaw App Idea Lab",
         tagline: "The Evolutionary Engine for AI-Native Tools",
         heroTitle: "Struggling to find the next killer app? Running out of creative sparks?",
         heroSubtitle: "We turn the sparks scattered across the digital landscape into reality you can touch. Stop wondering 'what if'—let Idea Lab autonomously scout global trends and hand you a ready-to-run prototype.",
@@ -17,6 +18,7 @@ const translations = {
     },
     zh: {
         title: "OpenClaw App Idea Lab",
+        pageTitle: "AI 应用创意研究与原型生成 | OpenClaw App Idea Lab",
         tagline: "AI 原生工具的进化引擎",
         heroTitle: "让 AI 帮你发现下一个“Killer App”",
         heroSubtitle: "不再等待灵感被动降临。让 Idea Lab 深入互联网的角落，为你捕捉那些尚未被解决的商机。",
